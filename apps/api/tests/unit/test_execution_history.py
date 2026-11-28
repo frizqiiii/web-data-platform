@@ -40,7 +40,10 @@ from worker.core.execution import ExecutionError, ExecutionResult
 from worker.engines.http.engine import _SAFE_RESPONSE_HEADERS
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
-MIGRATION_PATH = REPO_ROOT / "migrations" / "versions" / "0004_phase4_execution_history.py"
+MIGRATION_PATHS = (
+    REPO_ROOT / "migrations" / "versions" / "0004_phase4_execution_history.py",
+    REPO_ROOT / "migrations" / "versions" / "0005_phase5b_dispatch.py",
+)
 
 
 # --- drift guards ---------------------------------------------------------
@@ -61,25 +64,67 @@ def test_safe_header_allowlist_matches_http_engine() -> None:
 
 class _OpRecorder:
     """Stands in for `alembic.op` so upgrade() can be executed with no
-    database, capturing the schema objects it would create."""
+    database. It REPLAYS the schema changes (create_table, add_column,
+    alter_column, check-constraint drop/create, indexes, uniques) onto
+    an in-memory picture of each table, so the end state after
+    0004 -> 0005 can be compared with the models."""
 
     def __init__(self) -> None:
-        self.tables: dict[str, tuple[Any, ...]] = {}
-        self.indexes: dict[str, tuple[str, list[str]]] = {}
-        self.uniques: dict[str, tuple[str, list[str]]] = {}
+        self.columns: dict[str, dict[str, sa.Column[Any]]] = {}
+        self.nullable: dict[str, dict[str, bool]] = {}
+        self.checks: dict[str, dict[str, str]] = {}
+        self.fks: dict[str, set[tuple[tuple[str, ...], str, str | None]]] = {}
+        self.indexes: dict[str, dict[str, tuple[tuple[str, ...], bool, str | None]]] = {}
+        self.uniques: dict[str, dict[str, tuple[str, ...]]] = {}
 
     def create_table(self, name: str, *items: Any, **_: Any) -> None:
-        self.tables[name] = items
+        cols = {i.name: i for i in items if isinstance(i, sa.Column)}
+        self.columns[name] = cols
+        self.nullable[name] = {n: bool(c.nullable) for n, c in cols.items()}
+        self.checks[name] = {
+            str(i.name): str(i.sqltext) for i in items if isinstance(i, sa.CheckConstraint)
+        }
+        self.fks[name] = {
+            (tuple(i.column_keys), i.elements[0].target_fullname, i.ondelete)
+            for i in items
+            if isinstance(i, sa.ForeignKeyConstraint)
+        }
+        self.indexes[name] = {}
+        self.uniques[name] = {}
 
-    def create_index(self, name: str, table: str, cols: list[str], **_: Any) -> None:
-        self.indexes[name] = (table, cols)
+    def add_column(self, table: str, column: sa.Column[Any]) -> None:
+        self.columns[table][column.name] = column
+        self.nullable[table][column.name] = bool(column.nullable)
+
+    def alter_column(self, table: str, column: str, **kw: Any) -> None:
+        if "nullable" in kw:
+            self.nullable[table][column] = bool(kw["nullable"])
+
+    def create_check_constraint(self, name: str, table: str, condition: str) -> None:
+        self.checks[table][name] = str(condition)
+
+    def drop_constraint(self, name: str, table: str, type_: str = "") -> None:
+        assert type_ == "check", "recorder only models check-constraint drops"
+        del self.checks[table][name]
+
+    def create_index(
+        self,
+        name: str,
+        table: str,
+        cols: list[str],
+        unique: bool = False,
+        postgresql_where: Any = None,
+        **_: Any,
+    ) -> None:
+        where = str(postgresql_where) if postgresql_where is not None else None
+        self.indexes[table][name] = (tuple(cols), unique, where)
 
     def create_unique_constraint(self, name: str, table: str, cols: list[str]) -> None:
-        self.uniques[name] = (table, cols)
+        self.uniques[table][name] = tuple(cols)
 
 
-def _load_migration() -> Any:
-    spec = importlib.util.spec_from_file_location("migration_0004", MIGRATION_PATH)
+def _load_migration(path: Path) -> Any:
+    spec = importlib.util.spec_from_file_location(f"migration_{path.stem}", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -87,53 +132,60 @@ def _load_migration() -> Any:
 
 
 def _recorded_upgrade() -> _OpRecorder:
-    module = _load_migration()
     recorder = _OpRecorder()
-    module.op = recorder
-    module.upgrade()
+    for path in MIGRATION_PATHS:
+        module = _load_migration(path)
+        module.op = recorder
+        module.upgrade()
     return recorder
 
 
 @pytest.mark.parametrize(("table_name", "model"), [("jobs", Job), ("scrape_runs", ScrapeRun)])
-def test_migration_0004_matches_models(table_name: str, model: Any) -> None:
+def test_migrations_through_0005_match_models(table_name: str, model: Any) -> None:
     recorder = _recorded_upgrade()
-    items = recorder.tables[table_name]
     table = model.__table__
 
-    migration_columns = {i.name for i in items if isinstance(i, sa.Column)}
-    assert migration_columns == {c.name for c in table.columns}
+    assert set(recorder.columns[table_name]) == {c.name for c in table.columns}
+    assert recorder.nullable[table_name] == {c.name: bool(c.nullable) for c in table.columns}
 
-    migration_checks = {i.name: str(i.sqltext) for i in items if isinstance(i, sa.CheckConstraint)}
     model_checks = {
         c.name: str(c.sqltext) for c in table.constraints if isinstance(c, sa.CheckConstraint)
     }
-    assert migration_checks == model_checks
+    assert recorder.checks[table_name] == model_checks
 
-    migration_fks = {
-        (tuple(i.column_keys), i.elements[0].target_fullname, i.ondelete)
-        for i in items
-        if isinstance(i, sa.ForeignKeyConstraint)
-    }
     model_fks = {
         (tuple(c.column_keys), c.elements[0].target_fullname, c.ondelete)
         for c in table.constraints
         if isinstance(c, sa.ForeignKeyConstraint)
     }
-    assert migration_fks == model_fks
+    assert recorder.fks[table_name] == model_fks
 
-    migration_indexes = {n for n, (t, _) in recorder.indexes.items() if t == table_name}
-    assert migration_indexes == {i.name for i in table.indexes}
+    model_indexes = {
+        i.name: (
+            tuple(c.name for c in i.columns),
+            bool(i.unique),
+            str(i.dialect_options["postgresql"]["where"])
+            if i.dialect_options["postgresql"]["where"] is not None
+            else None,
+        )
+        for i in table.indexes
+    }
+    assert recorder.indexes[table_name] == model_indexes
 
-    migration_uniques = {n for n, (t, _) in recorder.uniques.items() if t == table_name}
-    model_uniques = {c.name for c in table.constraints if isinstance(c, sa.UniqueConstraint)}
-    assert migration_uniques == model_uniques
+    model_uniques = {
+        c.name: tuple(col.name for col in c.columns)
+        for c in table.constraints
+        if isinstance(c, sa.UniqueConstraint)
+    }
+    assert recorder.uniques[table_name] == model_uniques
 
 
-def test_migration_0004_chain_and_downgrade_defined() -> None:
-    module = _load_migration()
-    assert module.revision == "0004"
-    assert module.down_revision == "0003"
-    assert callable(module.downgrade)
+def test_migration_chain_and_downgrade_defined() -> None:
+    m4 = _load_migration(MIGRATION_PATHS[0])
+    m5 = _load_migration(MIGRATION_PATHS[1])
+    assert (m4.revision, m4.down_revision) == ("0004", "0003")
+    assert (m5.revision, m5.down_revision) == ("0005", "0004")
+    assert callable(m4.downgrade) and callable(m5.downgrade)
 
 
 # --- state machines ---------------------------------------------------------
@@ -141,6 +193,7 @@ def test_migration_0004_chain_and_downgrade_defined() -> None:
 
 def test_job_state_machine_shape() -> None:
     assert JOB_STATUS_TRANSITIONS[JobStatus.PENDING] == {JobStatus.RUNNING, JobStatus.FAILED}
+    assert JOB_STATUS_TRANSITIONS[JobStatus.QUEUED] == {JobStatus.RUNNING, JobStatus.FAILED}
     assert JOB_STATUS_TRANSITIONS[JobStatus.RUNNING] == {JobStatus.SUCCEEDED, JobStatus.FAILED}
     assert JOB_STATUS_TRANSITIONS[JobStatus.SUCCEEDED] == set()
     assert JOB_STATUS_TRANSITIONS[JobStatus.FAILED] == set()
@@ -148,6 +201,10 @@ def test_job_state_machine_shape() -> None:
 
 
 def test_run_state_machine_shape() -> None:
+    assert SCRAPE_RUN_STATUS_TRANSITIONS[ScrapeRunStatus.QUEUED] == {
+        ScrapeRunStatus.RUNNING,
+        ScrapeRunStatus.FAILED,
+    }
     assert SCRAPE_RUN_STATUS_TRANSITIONS[ScrapeRunStatus.RUNNING] == {
         ScrapeRunStatus.SUCCEEDED,
         ScrapeRunStatus.FAILED,
@@ -200,6 +257,8 @@ def test_runs_with_deleted_target_are_grouped_individually() -> None:
 def test_derive_refuses_unfinished_runs() -> None:
     with pytest.raises(ValueError, match="RUNNING"):
         derive_job_status([_run(uuid.uuid4(), 1, "RUNNING")])
+    with pytest.raises(ValueError, match="QUEUED"):
+        derive_job_status([_run(uuid.uuid4(), 1, "QUEUED")])
 
 
 # --- sanitization -------------------------------------------------------------

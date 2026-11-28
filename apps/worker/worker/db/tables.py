@@ -7,12 +7,15 @@ if a declared column's name, type class, length or nullability stops
 matching the API model, so a migration that changes one side cannot
 silently leave the other behind.
 
-Phase 5a is read-only: the worker reads `scrape_runs`, `jobs`,
-`scrapers`, `projects` and `targets` to build an `ExecutionContext`.
-Write access (recording results) arrives in Phase 5b.
+Phase 5a read `scrape_runs`, `jobs`, `scrapers`, `projects` and
+`targets` to build an `ExecutionContext`. Phase 5b adds the columns the
+worker WRITES (status, timestamps and the classified outcome on
+`scrape_runs`; status/timestamps on `jobs`). The worker still never
+inserts or deletes rows and never touches scrapers/targets/projects.
 """
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     Column,
     DateTime,
@@ -22,6 +25,7 @@ from sqlalchemy import (
     String,
     Table,
     Text,
+    func,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 
@@ -29,6 +33,17 @@ metadata = MetaData()
 
 # Same literal as app.models.scraper.ScraperStatus.ACTIVE (drift-tested).
 SCRAPER_STATUS_ACTIVE = "ACTIVE"
+
+# Same literals as app.models.job.JobStatus / app.models.scrape_run.
+# ScrapeRunStatus (drift-tested in test_worker_db_drift.py).
+JOB_STATUS_QUEUED = "QUEUED"
+JOB_STATUS_RUNNING = "RUNNING"
+JOB_STATUS_SUCCEEDED = "SUCCEEDED"
+JOB_STATUS_FAILED = "FAILED"
+RUN_STATUS_QUEUED = "QUEUED"
+RUN_STATUS_RUNNING = "RUNNING"
+RUN_STATUS_SUCCEEDED = "SUCCEEDED"
+RUN_STATUS_FAILED = "FAILED"
 
 projects = Table(
     "projects",
@@ -66,7 +81,12 @@ jobs = Table(
     Column("project_id", UUID(as_uuid=True), ForeignKey("projects.id"), nullable=False),
     Column("scraper_id", UUID(as_uuid=True), ForeignKey("scrapers.id"), nullable=False),
     Column("scraper_version", Integer, nullable=False),
+    Column("status", String(20), nullable=False),
+    Column("max_attempts", Integer, nullable=False),
+    Column("started_at", DateTime(timezone=True), nullable=True),
+    Column("finished_at", DateTime(timezone=True), nullable=True),
     Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False, onupdate=func.now()),
 )
 
 scrape_runs = Table(
@@ -80,4 +100,16 @@ scrape_runs = Table(
     Column("attempt_number", Integer, nullable=False),
     Column("status", String(20), nullable=False),
     Column("engine", String(20), nullable=False),
+    Column("final_url", String(2048), nullable=True),
+    Column("http_status", Integer, nullable=True),
+    Column("content_type", String(255), nullable=True),
+    Column("response_size_bytes", BigInteger, nullable=True),
+    Column("duration_ms", Integer, nullable=True),
+    Column("safe_response_headers", JSONB, nullable=True),
+    Column("error_category", String(40), nullable=True),
+    Column("error_message", String(500), nullable=True),
+    Column("error_retryable", Boolean, nullable=True),
+    Column("started_at", DateTime(timezone=True), nullable=True),
+    Column("finished_at", DateTime(timezone=True), nullable=True),
+    Column("updated_at", DateTime(timezone=True), nullable=False, onupdate=func.now()),
 )

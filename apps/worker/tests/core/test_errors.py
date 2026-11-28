@@ -27,6 +27,7 @@ def test_transient_categories_are_retryable(category: ErrorCategory) -> None:
         ErrorCategory.PARSER_FAILURE,
         ErrorCategory.ENGINE_UNSUPPORTED,
         ErrorCategory.CREDENTIAL_UNAVAILABLE,
+        ErrorCategory.INTERNAL_ERROR,
     ],
 )
 def test_permanent_categories_are_not_retryable(category: ErrorCategory) -> None:

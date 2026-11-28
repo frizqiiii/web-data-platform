@@ -23,7 +23,7 @@ import uuid
 from datetime import datetime
 from enum import StrEnum
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Integer, String
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Integer, String, text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -32,6 +32,7 @@ from app.models.base import Base, TimestampMixin
 
 class JobStatus(StrEnum):
     PENDING = "PENDING"
+    QUEUED = "QUEUED"
     RUNNING = "RUNNING"
     SUCCEEDED = "SUCCEEDED"
     FAILED = "FAILED"
@@ -39,10 +40,13 @@ class JobStatus(StrEnum):
 
 # Explicit state machine, same style as PROJECT_/SCRAPER_STATUS_TRANSITIONS.
 # PENDING -> FAILED exists so a job that can never start (e.g. nothing
-# to execute) can still be closed out. No CANCELLED / QUEUED states:
-# those belong to dispatch (Phase 5) and would be speculative now.
+# to execute) can still be closed out. QUEUED (Phase 5b, ADR-012) is
+# the state of a dispatched job whose runs are waiting for a worker; the
+# first worker claim moves it to RUNNING. No CANCELLED state yet
+# (cancellation is a tracked gap, deferred).
 JOB_STATUS_TRANSITIONS: dict[str, set[str]] = {
     JobStatus.PENDING: {JobStatus.RUNNING, JobStatus.FAILED},
+    JobStatus.QUEUED: {JobStatus.RUNNING, JobStatus.FAILED},
     JobStatus.RUNNING: {JobStatus.SUCCEEDED, JobStatus.FAILED},
     JobStatus.SUCCEEDED: set(),
     JobStatus.FAILED: set(),
@@ -53,9 +57,17 @@ class Job(TimestampMixin, Base):
     __tablename__ = "jobs"
     __table_args__ = (
         CheckConstraint(
-            "status IN ('PENDING','RUNNING','SUCCEEDED','FAILED')", name="ck_jobs_status"
+            "status IN ('PENDING','QUEUED','RUNNING','SUCCEEDED','FAILED')", name="ck_jobs_status"
         ),
         CheckConstraint("scraper_version >= 1", name="ck_jobs_scraper_version_positive"),
+        CheckConstraint("max_attempts >= 1", name="ck_jobs_max_attempts_positive"),
+        Index(
+            "uq_jobs_organization_id_idempotency_key",
+            "organization_id",
+            "idempotency_key",
+            unique=True,
+            postgresql_where=text("idempotency_key IS NOT NULL"),
+        ),
         Index("ix_jobs_organization_id_created_at", "organization_id", "created_at"),
         Index("ix_jobs_scraper_id", "scraper_id"),
     )
@@ -74,6 +86,12 @@ class Job(TimestampMixin, Base):
     status: Mapped[str] = mapped_column(String(20), nullable=False, default=JobStatus.PENDING.value)
     requested_by: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    # Client-supplied Idempotency-Key (<=128 chars), unique per organization.
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    # Snapshot of the retry budget at dispatch time (ADR-012 / D4).
+    max_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default="1"
     )
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

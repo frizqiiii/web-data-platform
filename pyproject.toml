@@ -27,6 +27,10 @@ api = [
     "argon2-cffi>=23.1.0",
     # Phase 1: needed for pydantic's EmailStr validator.
     "email-validator>=2.1",
+    # Phase 5b (ADR-012): the API only PUBLISHES (send_task by name); it
+    # never imports worker.* and never runs a worker. This reverses the
+    # earlier "API image doesn't ship Celery" assumption.
+    "celery[redis]>=5.4",
 ]
 worker = [
     "celery[redis]>=5.4",
@@ -104,7 +108,7 @@ exclude = ["migrations/"]
 # untyped; ignoring missing stubs for this one third-party package
 # is the honest fix, not a blanket relaxation of mypy for our code.
 [[tool.mypy.overrides]]
-module = "celery.*"
+module = ["celery.*", "kombu.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
