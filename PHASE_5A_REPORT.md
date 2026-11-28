@@ -42,17 +42,25 @@ None. No migration, no endpoint.
   run pointing at another tenant's target (denied), deleted/disabled
   target, scraper disabled, version mismatch.
 
-## 6. Verification (honest status)
+## 6. Verification (real results, run locally on Kali, Python 3.14.7)
 | Check | Status | Evidence |
 |---|---|---|
-| `ruff check .` / `ruff format --check .` | PASS | run in authoring sandbox (134 files) |
-| `python -m py_compile` on new files | PASS | sandbox |
-| mypy | UNVERIFIED | sandbox has no SQLAlchemy; run locally/CI |
-| Unit + drift tests | UNVERIFIED | same reason |
-| Integration tests (real Postgres) | UNVERIFIED | no Postgres in sandbox |
-| Migrations / `alembic check` | NOT_APPLICABLE | no schema change |
-| Docker image build | UNVERIFIED | not run |
-| `uv.lock` | BLOCKED | must be regenerated with `uv lock` (no network here) |
+| `ruff check .` / `ruff format --check .` | PASS | "All checks passed!", 135 files formatted |
+| `mypy apps/` | PASS | "no issues found in 105 source files" |
+| Unit + drift tests (`test_assemble_context`, `test_worker_db_drift`) | PASS | 21 + 7 passed |
+| Integration tests, real Postgres 16 (`test_context_builder_db`) | PASS | 11 passed |
+| Full suite | PASS | 227 passed, 1 warning (pre-existing Starlette 422 deprecation) |
+| Migrations 0001 -> 0004 on an empty database | PASS | upgrade ran clean |
+| `alembic check` | PASS | "No new upgrade operations detected." |
+| `uv.lock` regenerated | PASS | `M uv.lock` in the commit |
+| GitHub Actions CI | PENDING | to be confirmed on the PR |
+| Docker image build (worker with new deps) | UNVERIFIED | not run |
+| Downgrade/upgrade cycle | NOT_APPLICABLE | no schema change (CI still runs it) |
+
+Note: the first two integration runs failed for environmental reasons
+only (test database containers not running / wrong `DATABASE_URL`
+port), not code defects; the passing run above used containers on
+55432/56379.
 
 ## 7. Security findings
 - Tenant identity is taken only from persisted rows; the chain
@@ -74,5 +82,5 @@ None. No migration, no endpoint.
 addressed. Phase 5 overall: NOT COMPLETE (5b-5d pending).
 
 ## 10. Final status
-Phase 5a: IMPLEMENTED, PARTIAL VERIFICATION (lint only). Do not mark PASS
-until mypy, tests and CI have run.
+Phase 5a: PASS locally (ruff, mypy, 227 tests, alembic check). Final PASS
+once GitHub Actions CI is green. Docker image build remains UNVERIFIED.
