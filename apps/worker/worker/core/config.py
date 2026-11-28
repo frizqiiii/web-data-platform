@@ -9,7 +9,7 @@ Duplicated fields (redis_url) are intentional isolation, not laziness
 
 from functools import lru_cache
 
-from pydantic import RedisDsn
+from pydantic import PostgresDsn, RedisDsn
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -23,6 +23,10 @@ class WorkerSettings(BaseSettings):
     )
 
     redis_url: RedisDsn
+    # Phase 5a (ADR-011): the worker has its own database access. No
+    # default on purpose — a missing DATABASE_URL must fail fast at
+    # startup (Section 58), same as the API's Settings.
+    database_url: PostgresDsn
     log_level: str = "INFO"
 
 
