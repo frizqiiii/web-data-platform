@@ -4,20 +4,19 @@ Branch base: `main` after 5a. Delivered as a delta zip.
 
 ## Verification status (honest)
 
+Executed by the user locally (Kali, Python 3.14.7, test Postgres on 55432, Redis on 56379), pre-PR:
+
 | Check | Status |
 |---|---|
-| ruff check / format (authoring sandbox) | PASS (executed) |
-| `py_compile` of all new/changed files | PASS (executed) |
-| mypy | UNVERIFIED — run locally/CI |
-| Migration 0005 up/down/up, `alembic check` | UNVERIFIED — run locally/CI |
-| Unit tests (replay of 0004→0005 vs models, drift, publisher) | UNVERIFIED — run locally/CI |
-| Integration tests (dispatch, execute_run) on real Postgres | UNVERIFIED — run locally/CI |
-| E2E through real Celery worker + Redis | UNVERIFIED — run locally/CI |
-| Time limits / SoftTimeLimitExceeded under prefork | UNVERIFIED (solo pool in tests) |
-| Docker image builds (API now has celery; worker has sqlalchemy) | UNVERIFIED — CI docker-build |
-
-The authoring sandbox has no network, SQLAlchemy or Postgres. Nothing
-above marked UNVERIFIED may be read as passing.
+| ruff check / format --check (146 files) | PASS |
+| mypy apps/ (114 source files) | PASS (first run found 3 typing errors, fixed, re-run clean) |
+| Migration 0005 upgrade / downgrade -1 / upgrade | PASS |
+| `alembic check` | PASS ("No new upgrade operations detected") |
+| pytest (all, incl. dispatch/task integration and real Celery+Redis e2e) | PASS, 274 passed (was 227 before 5b) |
+| GitHub Actions CI (Python 3.12) | PENDING — not yet seen |
+| docker-build (API image now has celery; worker image has sqlalchemy/asyncpg) | UNVERIFIED — CI |
+| Soft/hard time limits and `SoftTimeLimitExceeded` under a prefork pool | UNVERIFIED — tests use the solo pool, which does not enforce limits |
+| Downgrade guard of 0005 with QUEUED/INTERNAL_ERROR rows present | UNVERIFIED — only the empty-table path was run |
 
 ## What changed
 
@@ -35,10 +34,10 @@ above marked UNVERIFIED may be read as passing.
   prefetch 1, visibility_timeout 3600, soft/hard limits 330/360.
 - **Docs:** ADR-012; updates to ADR-011 and the execution contract.
 
-## Plan adjustments (please confirm)
+## Plan adjustments (confirmed by running the suite; approve in review)
 
 1. `INTERNAL_ERROR` pulled from 5c into 0005 (5b must record unexpected exceptions).
-2. `celery[redis]` added to the API dependency group — **run `uv lock`**.
+2. `celery[redis]` added to the API dependency group (`uv.lock` regenerated).
 3. `kombu.*` added to the mypy `ignore_missing_imports` override (queue declaration).
 4. Soft/hard limits are 330/360 s (max configurable timeout is 300 s).
 
