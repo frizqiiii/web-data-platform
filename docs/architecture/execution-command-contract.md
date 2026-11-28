@@ -113,3 +113,12 @@ message yet (5b).
 - Not a guarantee this shape survives unchanged into Phase 4/5 — it's
   a starting point informed by what Phase 2's domain model actually
   contains, subject to revision when Phase 4 is actually planned.
+
+## Phase 5b update: the message exists
+
+The queue message is the task `worker.tasks.scrape.scrape_target` with a
+single argument: the `scrape_runs.id` (string UUID), on queue
+`scrape.default`. It carries no organization, scraper, URL or
+configuration; the worker loads those from the database (5a), so a
+forged message cannot change what runs or for whom. State machine for a
+run is now QUEUED -> RUNNING -> SUCCEEDED | FAILED (see ADR-012).

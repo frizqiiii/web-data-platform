@@ -34,7 +34,6 @@ from sqlalchemy import (
     Integer,
     String,
     UniqueConstraint,
-    func,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -43,12 +42,17 @@ from app.models.base import Base, TimestampMixin
 
 
 class ScrapeRunStatus(StrEnum):
+    QUEUED = "QUEUED"
     RUNNING = "RUNNING"
     SUCCEEDED = "SUCCEEDED"
     FAILED = "FAILED"
 
 
+# QUEUED -> RUNNING is the worker's compare-and-set claim (ADR-012).
+# QUEUED -> FAILED closes a run that can never start (e.g. dead-lettered
+# before a worker picked it up).
 SCRAPE_RUN_STATUS_TRANSITIONS: dict[str, set[str]] = {
+    ScrapeRunStatus.QUEUED: {ScrapeRunStatus.RUNNING, ScrapeRunStatus.FAILED},
     ScrapeRunStatus.RUNNING: {ScrapeRunStatus.SUCCEEDED, ScrapeRunStatus.FAILED},
     ScrapeRunStatus.SUCCEEDED: set(),
     ScrapeRunStatus.FAILED: set(),
@@ -71,6 +75,7 @@ RUN_ERROR_CATEGORIES: tuple[str, ...] = (
     "PARSER_FAILURE",
     "ENGINE_UNSUPPORTED",
     "CREDENTIAL_UNAVAILABLE",
+    "INTERNAL_ERROR",
 )
 
 # Persistence-side length caps (match the column sizes in migration 0004).
@@ -85,14 +90,16 @@ class ScrapeRun(TimestampMixin, Base):
         UniqueConstraint(
             "job_id", "target_id", "attempt_number", name="uq_scrape_run_job_target_attempt"
         ),
-        CheckConstraint("status IN ('RUNNING','SUCCEEDED','FAILED')", name="ck_scrape_runs_status"),
+        CheckConstraint(
+            "status IN ('QUEUED','RUNNING','SUCCEEDED','FAILED')", name="ck_scrape_runs_status"
+        ),
         CheckConstraint("engine IN ('HTTP','BROWSER','SCRAPY')", name="ck_scrape_runs_engine"),
         CheckConstraint(
             "error_category IS NULL OR error_category IN ("
             "'VALIDATION_ERROR','SSRF_BLOCKED','DNS_FAILURE','CONNECTION_TIMEOUT',"
             "'READ_TIMEOUT','TLS_FAILURE','CONNECTION_FAILURE','HTTP_ERROR',"
             "'REDIRECT_BLOCKED','RESPONSE_TOO_LARGE','BROWSER_FAILURE','PARSER_FAILURE',"
-            "'ENGINE_UNSUPPORTED','CREDENTIAL_UNAVAILABLE')",
+            "'ENGINE_UNSUPPORTED','CREDENTIAL_UNAVAILABLE','INTERNAL_ERROR')",
             name="ck_scrape_runs_error_category",
         ),
         CheckConstraint("attempt_number >= 1", name="ck_scrape_runs_attempt_positive"),
@@ -109,8 +116,10 @@ class ScrapeRun(TimestampMixin, Base):
             name="ck_scrape_runs_duration_non_negative",
         ),
         CheckConstraint(
-            "(status = 'RUNNING' AND error_category IS NULL AND error_message IS NULL "
-            "AND error_retryable IS NULL AND finished_at IS NULL) "
+            "(status = 'QUEUED' AND error_category IS NULL AND error_message IS NULL "
+            "AND error_retryable IS NULL AND started_at IS NULL AND finished_at IS NULL) "
+            "OR (status = 'RUNNING' AND error_category IS NULL AND error_message IS NULL "
+            "AND error_retryable IS NULL AND started_at IS NOT NULL AND finished_at IS NULL) "
             "OR (status = 'SUCCEEDED' AND error_category IS NULL AND error_message IS NULL "
             "AND error_retryable IS NULL AND finished_at IS NOT NULL) "
             "OR (status = 'FAILED' AND error_category IS NOT NULL AND error_message IS NOT NULL "
@@ -149,7 +158,6 @@ class ScrapeRun(TimestampMixin, Base):
         String(MAX_ERROR_MESSAGE_LENGTH), nullable=True
     )
     error_retryable: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
-    started_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
-    )
+    # NULL while QUEUED; set by the worker claim (ADR-012).
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

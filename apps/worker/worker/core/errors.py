@@ -27,6 +27,9 @@ class ErrorCategory(StrEnum):
     PARSER_FAILURE = "PARSER_FAILURE"
     ENGINE_UNSUPPORTED = "ENGINE_UNSUPPORTED"
     CREDENTIAL_UNAVAILABLE = "CREDENTIAL_UNAVAILABLE"
+    # Unexpected worker-side failure (a bug or infrastructure fault, not
+    # an engine outcome). Phase 5b / ADR-012. Never retryable.
+    INTERNAL_ERROR = "INTERNAL_ERROR"
 
 
 # Categories that are never retryable regardless of any HTTP status
@@ -42,6 +45,7 @@ _NEVER_RETRYABLE = {
     ErrorCategory.PARSER_FAILURE,
     ErrorCategory.ENGINE_UNSUPPORTED,
     ErrorCategory.CREDENTIAL_UNAVAILABLE,
+    ErrorCategory.INTERNAL_ERROR,
 }
 
 # Categories that are always retryable — transient network/DNS

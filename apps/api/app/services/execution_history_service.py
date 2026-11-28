@@ -56,6 +56,7 @@ from app.models.target import Target
 SAFE_RESPONSE_HEADER_NAMES = frozenset({"content-type", "content-length", "last-modified", "etag"})
 MAX_HEADER_VALUE_LENGTH = 500
 MAX_LIST_LIMIT = 200
+UNFINISHED_RUN_STATUSES = frozenset({ScrapeRunStatus.QUEUED.value, ScrapeRunStatus.RUNNING.value})
 
 
 class ScraperNotFound(Exception):
@@ -163,10 +164,11 @@ def derive_job_status(runs: Sequence[RunSummary]) -> str:
     """SUCCEEDED iff there is at least one run and the LATEST attempt of
     every target succeeded; otherwise FAILED. A job that executed
     nothing did not succeed. Raises ValueError if any run is still
-    RUNNING (callers must not finalize a job with unfinished runs).
+    QUEUED or RUNNING (callers must not finalize a job with unfinished
+    runs; a QUEUED retry means the job is not done yet).
     """
-    if any(r.status == ScrapeRunStatus.RUNNING.value for r in runs):
-        raise ValueError("cannot derive a job status while runs are still RUNNING")
+    if any(r.status in UNFINISHED_RUN_STATUSES for r in runs):
+        raise ValueError("cannot derive a job status while runs are still QUEUED or RUNNING")
     if not runs:
         return JobStatus.FAILED.value
     latest: dict[uuid.UUID, RunSummary] = {}
@@ -336,7 +338,7 @@ async def finalize_job(db: AsyncSession, *, organization_id: uuid.UUID, job_id: 
         )
         for r in rows
     ]
-    if any(s.status == ScrapeRunStatus.RUNNING.value for s in summaries):
+    if any(s.status in UNFINISHED_RUN_STATUSES for s in summaries):
         raise JobHasUnfinishedRuns(str(job_id))
 
     new_status = derive_job_status(summaries)

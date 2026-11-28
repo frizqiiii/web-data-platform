@@ -88,3 +88,10 @@ relaxed.
 
 Dispatch, the Celery scraping task, `QUEUED` status, migration 0005,
 retries/DLQ, endpoints.
+
+## Phase 5b update: the worker now writes
+
+`worker/db/writes.py` adds compare-and-set writes (claim, record
+outcome, finalize job); the Core tables gained the columns those
+writes need. Still no inserts/deletes and no access to scrapers,
+targets or projects beyond reads. See ADR-012.
