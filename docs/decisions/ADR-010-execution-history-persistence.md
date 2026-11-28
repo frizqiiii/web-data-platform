@@ -36,6 +36,8 @@ unit tests that pass real instances).
 **How the worker reaches the database (direct access vs an internal
 API) is deliberately NOT decided here.** Nothing calls this service
 yet, so any answer would be speculative; it is a Phase 5 decision.
+(Resolved in ADR-011: the worker gets its own thin Core-based data
+layer, `worker/db`, with drift tests.)
 
 Rejected: moving models into `packages/` (large refactor touching
 Phase 1-3 imports and Alembic, for no Phase 4 benefit) and giving the

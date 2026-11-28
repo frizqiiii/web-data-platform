@@ -1577,9 +1577,11 @@ scheduler = [
     { name = "structlog" },
 ]
 worker = [
+    { name = "asyncpg" },
     { name = "celery", extra = ["redis"] },
     { name = "httpx" },
     { name = "redis" },
+    { name = "sqlalchemy", extra = ["asyncio"] },
     { name = "structlog" },
 ]
 
@@ -1614,9 +1616,11 @@ scheduler = [
     { name = "structlog", specifier = ">=24.4" },
 ]
 worker = [
+    { name = "asyncpg", specifier = ">=0.29" },
     { name = "celery", extras = ["redis"], specifier = ">=5.4" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "redis", specifier = ">=5.0" },
+    { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0" },
     { name = "structlog", specifier = ">=24.4" },
 ]
 

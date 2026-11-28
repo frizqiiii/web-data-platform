@@ -96,6 +96,15 @@ changes about the payload above:
 - Still true: nothing constructs, sends or consumes this payload.
   The persistence service is only called by tests until Phase 5.
 
+## Phase 5a update: the context builder exists
+
+`worker.db.context_builder.build_execution_context(conn, run_id)` now
+turns a persisted `scrape_runs` row into an `ExecutionContext` (ADR-011).
+The eventual queue message carries only `run_id`; organization,
+scraper, configuration and URL are loaded from the database, never
+taken from the message. Still true: nothing dispatches or consumes a
+message yet (5b).
+
 ## Explicit non-goals of this document
 
 - Not a Celery task signature.
