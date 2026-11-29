@@ -3,6 +3,7 @@
 
 from app.models.audit_log import AuditLog
 from app.models.base import Base
+from app.models.dead_letter import DeadLetter
 from app.models.job import Job
 from app.models.organization import Organization
 from app.models.organization_member import OrganizationMember
@@ -23,4 +24,5 @@ __all__ = [
     "Target",
     "Job",
     "ScrapeRun",
+    "DeadLetter",
 ]

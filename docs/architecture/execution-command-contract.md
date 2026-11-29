@@ -122,3 +122,10 @@ single argument: the `scrape_runs.id` (string UUID), on queue
 configuration; the worker loads those from the database (5a), so a
 forged message cannot change what runs or for whom. State machine for a
 run is now QUEUED -> RUNNING -> SUCCEEDED | FAILED (see ADR-012).
+
+## Phase 5c update: retries
+
+A retry is the same message shape (the new run's id) sent with a delay; the
+failed attempt stays as its own row and the retry is a new QUEUED row with
+`attempt_number + 1`. Terminal failures also produce a `dead_letters` row.
+See ADR-013.

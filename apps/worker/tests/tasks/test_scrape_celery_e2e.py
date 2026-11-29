@@ -14,6 +14,7 @@ time limits, so time-limit behaviour is NOT covered here.
 """
 
 import asyncio
+import random
 import uuid
 
 import pytest
@@ -29,7 +30,9 @@ from app.services.dispatch_service import dispatch_job
 from app.services.job_publisher import publish_runs
 from celery.contrib.testing.worker import start_worker
 from sqlalchemy import select
-from worker.core.execution import ExecutionContext, ExecutionResult
+from worker.core.errors import ErrorCategory
+from worker.core.execution import ExecutionContext, ExecutionError, ExecutionResult
+from worker.core.retry import RetryPolicy
 from worker.engines.base import EngineAdapter
 from worker.main import app as celery_app
 from worker.tasks import scrape as scrape_module
@@ -137,3 +140,73 @@ async def test_published_runs_are_consumed_by_a_real_worker(
             .all()
         )
     assert sorted(statuses) == ["SUCCEEDED", "SUCCEEDED"]
+
+
+class _FlakyAdapter:
+    """Fails once with a transient error, then succeeds."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def execute(self, context: ExecutionContext) -> ExecutionResult:
+        self.calls += 1
+        if self.calls == 1:
+            return ExecutionResult(
+                success=False,
+                engine=context.engine,
+                final_url=None,
+                http_status=None,
+                content_type=None,
+                response_size_bytes=None,
+                duration_ms=1,
+                safe_response_headers={},
+                error=ExecutionError(
+                    category=ErrorCategory.CONNECTION_FAILURE,
+                    message="scripted transient failure",
+                    retryable=True,
+                ),
+            )
+        return await _Adapter().execute(context)
+
+
+@pytest.mark.asyncio
+async def test_transient_failure_is_retried_through_the_real_broker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    flaky = _FlakyAdapter()
+
+    class _FlakyResolver:
+        def resolve(self, engine: str) -> EngineAdapter:
+            return flaky
+
+    monkeypatch.setattr(scrape_module, "build_engine_resolver", lambda: _FlakyResolver())
+    # Tiny backoff so the countdown message becomes due almost immediately.
+    monkeypatch.setattr(
+        scrape_module,
+        "build_retry_policy",
+        lambda: RetryPolicy(base_seconds=0.2, cap_seconds=0.5, rng=random.Random(1)),
+    )
+    job_id, run_ids = await _seed_and_dispatch()
+
+    with start_worker(celery_app, pool="solo", perform_ping_check=False, loglevel="WARNING"):
+        assert publish_runs(run_ids[:1]).failed == []
+        publish_runs(run_ids[1:])  # second target runs normally
+
+        job_status = None
+        for _ in range(80):
+            async with AsyncSessionLocal() as db:
+                job_status = (
+                    await db.execute(select(Job.status).where(Job.id == job_id))
+                ).scalar_one()
+            if job_status in ("SUCCEEDED", "FAILED"):
+                break
+            await asyncio.sleep(0.5)
+
+    assert job_status == "SUCCEEDED"
+    async with AsyncSessionLocal() as db:
+        rows = (
+            await db.execute(
+                select(ScrapeRun.attempt_number, ScrapeRun.status).where(ScrapeRun.job_id == job_id)
+            )
+        ).all()
+    assert sorted(tuple(r) for r in rows) == [(1, "FAILED"), (1, "SUCCEEDED"), (2, "SUCCEEDED")]

@@ -68,3 +68,9 @@ created work, put it on a queue, or executed it from a message.
 - Downgrade of 0005 raises if QUEUED / INTERNAL_ERROR / NULL-started_at
   rows exist rather than rewriting history.
 - Audit `JOB_TRIGGERED`, endpoints and RBAC are 5d.
+
+## Phase 5c update
+
+The "no retry yet", "hard-killed worker" and "publish after commit can fail"
+gaps above are addressed in ADR-013 (retry as a new QUEUED run, dead letters,
+sweeper). The sweeper itself is not yet scheduled (Phase 6).
