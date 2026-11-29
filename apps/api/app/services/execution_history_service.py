@@ -379,6 +379,30 @@ async def list_jobs_for_scraper(
     return list(result.all())
 
 
+async def list_jobs_for_organization(
+    db: AsyncSession,
+    *,
+    organization_id: uuid.UUID,
+    scraper_id: uuid.UUID | None = None,
+    status: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> list[Job]:
+    """Newest first. The organization filter is ALWAYS applied, so a
+    `scraper_id` that belongs to another tenant simply matches nothing."""
+    limit = max(1, min(limit, MAX_LIST_LIMIT))
+    offset = max(0, offset)
+    stmt = select(Job).where(Job.organization_id == organization_id)
+    if scraper_id is not None:
+        stmt = stmt.where(Job.scraper_id == scraper_id)
+    if status is not None:
+        stmt = stmt.where(Job.status == status)
+    result = await db.scalars(
+        stmt.order_by(Job.created_at.desc(), Job.id).limit(limit).offset(offset)
+    )
+    return list(result.all())
+
+
 async def get_run(
     db: AsyncSession, *, organization_id: uuid.UUID, run_id: uuid.UUID
 ) -> ScrapeRun | None:
@@ -396,7 +420,7 @@ async def list_runs_for_job(
     result = await db.scalars(
         select(ScrapeRun)
         .where(ScrapeRun.job_id == job_id, ScrapeRun.organization_id == organization_id)
-        .order_by(ScrapeRun.started_at, ScrapeRun.attempt_number, ScrapeRun.id)
+        .order_by(ScrapeRun.attempt_number, ScrapeRun.created_at, ScrapeRun.id)
     )
     return list(result.all())
 

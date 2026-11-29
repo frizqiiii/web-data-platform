@@ -5,6 +5,7 @@ from fastapi import FastAPI
 from app.api.router import router
 from app.core.logging import configure_logging
 from app.modules.auth.router import router as auth_router
+from app.modules.executions.router import jobs_router, runs_router, scraper_execute_router
 from app.modules.organizations.router import router as organizations_router
 from app.modules.projects.router import router as projects_router
 from app.modules.scrapers.router import project_scrapers_router
@@ -30,3 +31,6 @@ app.include_router(project_scrapers_router, prefix="/api/v1")
 app.include_router(scrapers_router, prefix="/api/v1")
 app.include_router(scraper_targets_router, prefix="/api/v1")
 app.include_router(targets_router, prefix="/api/v1")
+app.include_router(scraper_execute_router, prefix="/api/v1")
+app.include_router(jobs_router, prefix="/api/v1")
+app.include_router(runs_router, prefix="/api/v1")

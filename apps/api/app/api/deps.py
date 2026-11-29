@@ -30,11 +30,14 @@ from app.core.database import get_db
 from app.core.rbac import role_satisfies
 from app.core.redis_client import get_redis_client
 from app.core.sessions import AsyncKeyValueStore, SessionStore
-from app.models.organization_member import OrganizationMember
+from app.models.job import Job
+from app.models.organization_member import OrganizationMember, OrgRole
 from app.models.project import Project
+from app.models.scrape_run import ScrapeRun
 from app.models.scraper import Scraper
 from app.models.target import Target
 from app.models.user import User, UserStatus
+from app.services.job_publisher import TaskSender, get_default_sender
 from app.services.organization_service import get_membership
 
 ACCESS_COOKIE_NAME = "session_token"
@@ -258,3 +261,46 @@ def require_target_role(minimum_role: str):
         return target
 
     return _check
+
+
+# --- Phase 5d: execution history (ADR-014) ---------------------------------
+# Same 404-not-403 rule as the resource dependencies above: a job or run
+# the caller cannot see is indistinguishable from one that does not exist.
+
+
+async def require_job(
+    job_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Job:
+    job = await db.scalar(select(Job).where(Job.id == job_id))
+    if job is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Job not found")
+    membership = await get_membership(
+        db, user_id=current_user.id, organization_id=job.organization_id
+    )
+    if membership is None or not role_satisfies(membership.role, OrgRole.VIEWER.value):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Job not found")
+    return job
+
+
+async def require_run(
+    run_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> ScrapeRun:
+    run = await db.scalar(select(ScrapeRun).where(ScrapeRun.id == run_id))
+    if run is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Run not found")
+    membership = await get_membership(
+        db, user_id=current_user.id, organization_id=run.organization_id
+    )
+    if membership is None or not role_satisfies(membership.role, OrgRole.VIEWER.value):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Run not found")
+    return run
+
+
+def get_task_sender() -> TaskSender:
+    """Broker publisher for dispatch. A dependency so tests can swap in a
+    recording fake instead of a live broker."""
+    return get_default_sender()

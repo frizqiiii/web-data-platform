@@ -129,3 +129,12 @@ A retry is the same message shape (the new run's id) sent with a delay; the
 failed attempt stays as its own row and the retry is a new QUEUED row with
 `attempt_number + 1`. Terminal failures also produce a `dead_letters` row.
 See ADR-013.
+
+## Phase 5d update: the API entry point
+
+`POST /api/v1/scrapers/{id}/execute` (OPERATOR+, CSRF) is the manual trigger
+that calls `dispatch_job` and, after commit, `publish_runs`. The message
+contract is unchanged: one task `worker.tasks.scrape.scrape_target`, a single
+`run_id` argument, queue `scrape.default`. `max_attempts` comes from the API
+setting `job_default_max_attempts`. Job and run state is readable via
+`GET /jobs`, `/jobs/{id}`, `/jobs/{id}/runs`, `/runs/{id}`. See ADR-014.
