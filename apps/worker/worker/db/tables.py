@@ -111,5 +111,26 @@ scrape_runs = Table(
     Column("error_retryable", Boolean, nullable=True),
     Column("started_at", DateTime(timezone=True), nullable=True),
     Column("finished_at", DateTime(timezone=True), nullable=True),
+    Column("not_before", DateTime(timezone=True), nullable=True),
+    Column("created_at", DateTime(timezone=True), nullable=False),
     Column("updated_at", DateTime(timezone=True), nullable=False, onupdate=func.now()),
+)
+
+# Phase 5c (ADR-013). The worker only INSERTs here (idempotent on run_id).
+dead_letters = Table(
+    "dead_letters",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True),
+    Column("organization_id", UUID(as_uuid=True), nullable=False),
+    Column("job_id", UUID(as_uuid=True), ForeignKey("jobs.id"), nullable=False),
+    Column("run_id", UUID(as_uuid=True), ForeignKey("scrape_runs.id"), nullable=False),
+    Column("scraper_id", UUID(as_uuid=True), ForeignKey("scrapers.id"), nullable=False),
+    Column("target_id", UUID(as_uuid=True), ForeignKey("targets.id"), nullable=True),
+    Column("task_id", String(155), nullable=True),
+    Column("error_category", String(40), nullable=False),
+    Column("error_message", String(500), nullable=False),
+    Column("attempts", Integer, nullable=False),
+    Column("first_failed_at", DateTime(timezone=True), nullable=True),
+    Column("last_failed_at", DateTime(timezone=True), nullable=False),
+    Column("traceback", Text(), nullable=True),
 )

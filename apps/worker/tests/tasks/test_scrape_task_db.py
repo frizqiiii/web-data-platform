@@ -95,7 +95,7 @@ class Seeded:
     run_ids: list[uuid.UUID]
 
 
-async def _seed(*, targets: int = 1) -> Seeded:
+async def _seed(*, targets: int = 1, max_attempts: int = 3) -> Seeded:
     suffix = uuid.uuid4().hex[:12]
     async with AsyncSessionLocal() as db:
         user = User(
@@ -140,7 +140,7 @@ async def _seed(*, targets: int = 1) -> Seeded:
             organization_id=org.id,
             scraper_id=scraper.id,
             requested_by=user.id,
-            max_attempts=3,
+            max_attempts=max_attempts,
         )
         await db.commit()
     return Seeded(org.id, scraper.id, result.job.id, result.run_ids)
@@ -186,9 +186,9 @@ async def test_success_is_recorded_and_job_finalized() -> None:
 
 
 @pytest.mark.asyncio
-async def test_classified_failure_is_recorded_and_job_failed() -> None:
+async def test_permanent_failure_is_recorded_and_job_failed() -> None:
     s = await _seed()
-    adapter = ScriptedAdapter(lambda _c: fail_result(ErrorCategory.READ_TIMEOUT, True))
+    adapter = ScriptedAdapter(lambda _c: fail_result(ErrorCategory.PARSER_FAILURE, False))
 
     disposition = await execute_run(s.run_ids[0], resolver=ScriptedResolver(adapter))
 
@@ -196,10 +196,10 @@ async def test_classified_failure_is_recorded_and_job_failed() -> None:
     run, job = await _run(s.run_ids[0]), await _job(s.job_id)
     assert (run.status, run.error_category, run.error_retryable) == (
         "FAILED",
-        "READ_TIMEOUT",
-        True,
+        "PARSER_FAILURE",
+        False,
     )
-    assert job.status == "FAILED"  # 5b records only; retry arrives in 5c
+    assert job.status == "FAILED"
 
 
 @pytest.mark.asyncio
@@ -251,7 +251,7 @@ async def test_job_not_finalized_until_every_run_finished() -> None:
 @pytest.mark.asyncio
 async def test_one_failed_target_fails_the_job() -> None:
     s = await _seed(targets=2)
-    outcomes = iter([ok_result(), fail_result(ErrorCategory.CONNECTION_FAILURE, True)])
+    outcomes = iter([ok_result(), fail_result(ErrorCategory.PARSER_FAILURE, False)])
     resolver = ScriptedResolver(ScriptedAdapter(lambda _c: next(outcomes)))
 
     await asyncio.gather(*(execute_run(r, resolver=resolver) for r in s.run_ids))

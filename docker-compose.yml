@@ -65,6 +65,9 @@ services:
       context: .
       dockerfile: infrastructure/docker/Dockerfile.worker
     env_file: .env
+    # Above SCRAPE_HARD_TIME_LIMIT_SECONDS (360): lets a warm shutdown
+    # finish the running task before SIGKILL (ADR-013).
+    stop_grace_period: 400s
     depends_on:
       postgres:
         condition: service_healthy

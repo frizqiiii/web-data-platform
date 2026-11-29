@@ -7,6 +7,8 @@ the retry/idempotency design depends on."""
 import uuid
 
 import pytest
+from app.core.config import Settings
+from app.models.dead_letter import MAX_TRACEBACK_LENGTH as API_MAX_TRACEBACK
 from app.models.job import JobStatus
 from app.models.scrape_run import MAX_ERROR_MESSAGE_LENGTH as API_MAX_ERROR
 from app.models.scrape_run import MAX_URL_LENGTH as API_MAX_URL
@@ -144,3 +146,29 @@ def test_publish_reports_broker_failure_instead_of_raising() -> None:
     result = publish_runs([a, b], sender=_Sender(fail_for={a}))
     assert result.published == [b]
     assert result.failed == [a]
+
+
+# --- Phase 5c ---------------------------------------------------------------
+
+
+def test_reclaim_task_is_registered_and_routed_to_maintenance() -> None:
+    celery_app.loader.import_default_modules()
+    assert worker_dispatch.RECLAIM_TASK_NAME in celery_app.tasks
+    routes = celery_app.conf.task_routes
+    assert routes[worker_dispatch.RECLAIM_TASK_NAME]["queue"] == worker_dispatch.QUEUE_MAINTENANCE
+
+
+def test_traceback_cap_matches_api_model() -> None:
+    assert ww.MAX_TRACEBACK_LENGTH == API_MAX_TRACEBACK
+
+
+def test_api_default_attempt_budget_is_three_and_bounded() -> None:
+    assert Settings.model_fields["job_default_max_attempts"].default == 3
+    with pytest.raises(ValueError):
+        Settings.model_validate(
+            {
+                "database_url": "postgresql+asyncpg://u:p@localhost/db",
+                "redis_url": "redis://localhost:6379/0",
+                "job_default_max_attempts": 0,
+            }
+        )

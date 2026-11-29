@@ -158,6 +158,8 @@ class ScrapeRun(TimestampMixin, Base):
         String(MAX_ERROR_MESSAGE_LENGTH), nullable=True
     )
     error_retryable: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    # Earliest start for a QUEUED retry row (ADR-013); NULL for first attempts.
+    not_before: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # NULL while QUEUED; set by the worker claim (ADR-012).
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

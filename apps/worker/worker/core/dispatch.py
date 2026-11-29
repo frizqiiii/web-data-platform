@@ -25,6 +25,7 @@ ALL_QUEUES: tuple[str, ...] = (
 
 SCRAPE_TARGET_TASK_NAME = "worker.tasks.scrape.scrape_target"
 PING_TASK_NAME = "worker.tasks.ping.ping"
+RECLAIM_TASK_NAME = "worker.tasks.maintenance.reclaim_stale_runs"
 
 # Per-task time limits. The largest per-run timeout the API accepts is
 # 300 s (scraper_configuration `timeout_seconds` max); the soft limit

@@ -37,6 +37,11 @@ class Settings(BaseSettings):
 
     redis_url: RedisDsn = Field(...)
 
+    # Phase 5c (ADR-013): total attempts (first try included) snapshotted
+    # into jobs.max_attempts at dispatch. Lives here, not in the worker's
+    # settings, because the API creates the job and must not import worker.*.
+    job_default_max_attempts: int = Field(3, ge=1, le=10)
+
     log_level: str = "INFO"
 
 

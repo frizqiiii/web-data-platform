@@ -24,4 +24,8 @@ ENV PATH="/app/.venv/bin:$PATH"
 
 USER appuser
 
-CMD ["uv", "run", "celery", "-A", "worker.main", "worker", "--loglevel=INFO"]
+# Exec form, calling celery DIRECTLY (not `uv run celery`): celery must be
+# PID 1 so SIGTERM reaches it and it performs a warm shutdown (finish the
+# running task, accept no new ones) — ADR-013. Compose gives it
+# stop_grace_period above the task hard time limit.
+CMD ["celery", "-A", "worker.main", "worker", "--loglevel=INFO"]

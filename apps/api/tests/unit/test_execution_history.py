@@ -14,6 +14,7 @@ from typing import Any, cast
 
 import pytest
 import sqlalchemy as sa
+from app.models.dead_letter import DeadLetter
 from app.models.job import JOB_STATUS_TRANSITIONS, Job, JobStatus
 from app.models.scrape_run import (
     MAX_ERROR_MESSAGE_LENGTH,
@@ -43,6 +44,7 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 MIGRATION_PATHS = (
     REPO_ROOT / "migrations" / "versions" / "0004_phase4_execution_history.py",
     REPO_ROOT / "migrations" / "versions" / "0005_phase5b_dispatch.py",
+    REPO_ROOT / "migrations" / "versions" / "0006_phase5c_retry_dlq.py",
 )
 
 
@@ -140,8 +142,11 @@ def _recorded_upgrade() -> _OpRecorder:
     return recorder
 
 
-@pytest.mark.parametrize(("table_name", "model"), [("jobs", Job), ("scrape_runs", ScrapeRun)])
-def test_migrations_through_0005_match_models(table_name: str, model: Any) -> None:
+@pytest.mark.parametrize(
+    ("table_name", "model"),
+    [("jobs", Job), ("scrape_runs", ScrapeRun), ("dead_letters", DeadLetter)],
+)
+def test_migrations_through_0006_match_models(table_name: str, model: Any) -> None:
     recorder = _recorded_upgrade()
     table = model.__table__
 
@@ -183,9 +188,11 @@ def test_migrations_through_0005_match_models(table_name: str, model: Any) -> No
 def test_migration_chain_and_downgrade_defined() -> None:
     m4 = _load_migration(MIGRATION_PATHS[0])
     m5 = _load_migration(MIGRATION_PATHS[1])
+    m6 = _load_migration(MIGRATION_PATHS[2])
     assert (m4.revision, m4.down_revision) == ("0004", "0003")
     assert (m5.revision, m5.down_revision) == ("0005", "0004")
-    assert callable(m4.downgrade) and callable(m5.downgrade)
+    assert (m6.revision, m6.down_revision) == ("0006", "0005")
+    assert callable(m4.downgrade) and callable(m5.downgrade) and callable(m6.downgrade)
 
 
 # --- state machines ---------------------------------------------------------

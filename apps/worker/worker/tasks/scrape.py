@@ -1,4 +1,4 @@
-"""The scrape task (Phase 5b, ADR-012).
+"""The scrape task (Phase 5b ADR-012, retry/DLQ Phase 5c ADR-013).
 
 The message carries ONLY a `scrape_runs.id` (§26: IDs, not payloads).
 Everything else is read from the database, so a stale or forged message
@@ -14,16 +14,23 @@ Flow for one message:
             classified results; an unexpected exception is recorded as
             INTERNAL_ERROR (never retryable) with only the exception
             TYPE in the message, not its text.
-4. RECORD   write the outcome and, in the same transaction, finalize
-            the job if this was its last unfinished run.
+4. FINISH   `finish_run` in ONE transaction: record the outcome, then
+            either insert a QUEUED retry run (retryable, attempts left),
+            or insert a dead letter (terminal failure) and finalize the
+            job when nothing is in flight.
+5. SCHEDULE after commit, a retry message is sent with a `countdown`
+            (full-jitter backoff). If sending fails the retry run stays
+            QUEUED and the sweeper republishes it.
 
-5b records failures but does not retry them; retry/backoff/DLQ is 5c.
-A worker killed between steps 1 and 4 leaves a RUNNING row; reclaiming
-stale RUNNING rows is 5c (tracked gap).
+A worker killed between steps 1 and 4 leaves a RUNNING row; the sweeper
+(`worker.tasks.maintenance`) fails it as READ_TIMEOUT (retryable) after
+`stale_running_seconds`.
 """
 
 import asyncio
+import traceback as traceback_module
 import uuid
+from collections.abc import Callable
 from enum import StrEnum
 from typing import Protocol
 
@@ -32,12 +39,14 @@ from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from worker.core.dispatch import (
+    QUEUE_SCRAPE_DEFAULT,
     SCRAPE_HARD_TIME_LIMIT_SECONDS,
     SCRAPE_SOFT_TIME_LIMIT_SECONDS,
     SCRAPE_TARGET_TASK_NAME,
 )
 from worker.core.errors import ErrorCategory
 from worker.core.execution import ExecutionResult
+from worker.core.retry import RetryPolicy
 from worker.db.context_builder import (
     ContextBuildError,
     ContextInconsistent,
@@ -50,11 +59,11 @@ from worker.db.context_builder import (
 from worker.db.engine import worker_engine
 from worker.db.writes import (
     ClaimOutcome,
-    RunKey,
+    FinishKind,
+    FinishOutcome,
     claim_run,
     failure_result,
-    record_outcome,
-    try_finalize_job,
+    finish_run,
 )
 from worker.engines.base import EngineAdapter
 from worker.engines.resolver import EngineResolver, UnknownEngineError
@@ -62,10 +71,14 @@ from worker.main import app
 
 log = structlog.get_logger("worker.tasks.scrape")
 
+# (run_id, countdown_seconds) -> None. Sends a scrape message.
+Scheduler = Callable[[uuid.UUID, float], None]
+
 
 class RunDisposition(StrEnum):
     SUCCEEDED = "SUCCEEDED"
-    FAILED = "FAILED"
+    FAILED = "FAILED"  # terminal failure (dead-lettered)
+    RETRY_SCHEDULED = "RETRY_SCHEDULED"
     SKIPPED = "SKIPPED"  # not QUEUED any more: redelivery / duplicate
     NOT_FOUND = "NOT_FOUND"
 
@@ -81,13 +94,53 @@ def build_engine_resolver() -> AdapterResolver:
     return EngineResolver()
 
 
-async def _record(engine: AsyncEngine, key: RunKey, result: ExecutionResult) -> bool:
+def build_retry_policy() -> RetryPolicy:
+    """Module-level seam (tests shrink the backoff)."""
+    return RetryPolicy.from_settings()
+
+
+def schedule_scrape(run_id: uuid.UUID, countdown: float) -> None:
+    """Send one scrape message, delayed by `countdown` seconds."""
+    scrape_target.apply_async(
+        args=[str(run_id)], countdown=max(0.0, countdown), queue=QUEUE_SCRAPE_DEFAULT
+    )
+
+
+def safe_traceback(exc: BaseException) -> str:
+    """Frames only plus the exception TYPE. The exception message is
+    deliberately omitted: it can contain secrets (URLs with tokens,
+    credentials) and the dead-letter table is not for that."""
+    frames = "".join(traceback_module.format_tb(exc.__traceback__))
+    return f"{frames}{type(exc).__name__}"
+
+
+async def finish_and_schedule(
+    engine: AsyncEngine,
+    run_id: uuid.UUID,
+    result: ExecutionResult,
+    *,
+    policy: RetryPolicy,
+    schedule: Scheduler,
+    task_id: str | None = None,
+    traceback_text: str | None = None,
+) -> FinishOutcome:
     async with engine.begin() as conn:
-        written = await record_outcome(conn, key.run_id, result)
-        if written is None:
-            return False
-        await try_finalize_job(conn, written)
-        return True
+        outcome = await finish_run(
+            conn, run_id, result, policy=policy, task_id=task_id, traceback_text=traceback_text
+        )
+    if outcome.kind is FinishKind.FAILED_INCONSISTENT:
+        log.error("scrape_run_inconsistent_ownership", run_id=str(run_id))
+    # Committed. Only now may a message reference the new row.
+    if outcome.kind is FinishKind.RETRY_SCHEDULED and outcome.retry_run_id is not None:
+        try:
+            await asyncio.to_thread(
+                schedule, outcome.retry_run_id, outcome.retry_delay_seconds or 0.0
+            )
+        except Exception:
+            # The retry row is committed and QUEUED; the sweeper will
+            # republish it once not_before + grace has passed.
+            log.exception("scrape_retry_publish_failed", run_id=str(outcome.retry_run_id))
+    return outcome
 
 
 def _context_failure(exc: ContextBuildError) -> tuple[ErrorCategory, str]:
@@ -104,12 +157,24 @@ def _context_failure(exc: ContextBuildError) -> tuple[ErrorCategory, str]:
     return ErrorCategory.INTERNAL_ERROR, "could not build execution context"
 
 
+def _disposition(outcome: FinishOutcome, result: ExecutionResult) -> RunDisposition:
+    if outcome.kind is FinishKind.RETRY_SCHEDULED:
+        return RunDisposition.RETRY_SCHEDULED
+    return RunDisposition.SUCCEEDED if result.success else RunDisposition.FAILED
+
+
 async def execute_run(
     run_id: uuid.UUID,
     *,
     resolver: AdapterResolver,
+    policy: RetryPolicy | None = None,
+    schedule: Scheduler | None = None,
+    task_id: str | None = None,
     database_url: str | None = None,
 ) -> RunDisposition:
+    active_policy = policy if policy is not None else build_retry_policy()
+    active_schedule = schedule if schedule is not None else schedule_scrape
+
     async with worker_engine(database_url) as engine:
         async with engine.begin() as conn:
             outcome, key = await claim_run(conn, run_id)
@@ -121,6 +186,7 @@ async def execute_run(
             return RunDisposition.SKIPPED
 
         engine_name = "HTTP"  # replaced as soon as the context is known
+        trace: str | None = None
         try:
             async with engine.connect() as conn:
                 context = await build_execution_context(conn, run_id)
@@ -132,11 +198,14 @@ async def execute_run(
         except ContextBuildError as exc:
             category, message = _context_failure(exc)
             log.warning("scrape_context_failed", run_id=str(run_id), category=category.value)
+            if category is ErrorCategory.INTERNAL_ERROR:
+                trace = safe_traceback(exc)
             result = failure_result(
                 engine=engine_name, category=category, message=message, retryable=False
             )
-        except UnknownEngineError:
+        except UnknownEngineError as exc:
             log.error("scrape_unknown_engine", run_id=str(run_id))
+            trace = safe_traceback(exc)
             result = failure_result(
                 engine=engine_name,
                 category=ErrorCategory.INTERNAL_ERROR,
@@ -147,6 +216,7 @@ async def execute_run(
             raise
         except Exception as exc:
             log.exception("scrape_unexpected_error", run_id=str(run_id))
+            trace = safe_traceback(exc)
             result = failure_result(
                 engine=engine_name,
                 category=ErrorCategory.INTERNAL_ERROR,
@@ -154,49 +224,66 @@ async def execute_run(
                 retryable=False,
             )
 
-        await _record(engine, key, result)
+        finished = await finish_and_schedule(
+            engine,
+            run_id,
+            result,
+            policy=active_policy,
+            schedule=active_schedule,
+            task_id=task_id,
+            traceback_text=trace,
+        )
         log.info(
             "scrape_run_finished",
             run_id=str(run_id),
             success=result.success,
             category=result.error.category.value if result.error else None,
+            outcome=finished.kind.value,
         )
-        return RunDisposition.SUCCEEDED if result.success else RunDisposition.FAILED
+        return _disposition(finished, result)
 
 
-async def _record_soft_timeout(run_id: uuid.UUID, database_url: str | None = None) -> None:
-    async with worker_engine(database_url) as engine:
-        result = failure_result(
-            engine="HTTP",
-            category=ErrorCategory.READ_TIMEOUT,
-            message="task exceeded its time limit",
-            retryable=True,
+async def _finish_soft_timeout(run_id: uuid.UUID, task_id: str | None) -> RunDisposition:
+    result = failure_result(
+        engine="HTTP",
+        category=ErrorCategory.READ_TIMEOUT,
+        message="task exceeded its time limit",
+        retryable=True,
+    )
+    async with worker_engine() as engine:
+        finished = await finish_and_schedule(
+            engine,
+            run_id,
+            result,
+            policy=build_retry_policy(),
+            schedule=schedule_scrape,
+            task_id=task_id,
         )
-        async with engine.begin() as conn:
-            written = await record_outcome(conn, run_id, result)
-            if written is not None:
-                await try_finalize_job(conn, written)
+    return _disposition(finished, result)
 
 
 @app.task(
     name=SCRAPE_TARGET_TASK_NAME,
+    bind=True,
     acks_late=True,
     soft_time_limit=SCRAPE_SOFT_TIME_LIMIT_SECONDS,
     time_limit=SCRAPE_HARD_TIME_LIMIT_SECONDS,
 )
-def scrape_target(run_id: str) -> str:
+def scrape_target(self, run_id: str) -> str:  # type: ignore[no-untyped-def]
+    task_id = getattr(self.request, "id", None)
     try:
         parsed = uuid.UUID(run_id)
     except (ValueError, AttributeError, TypeError):
         log.error("scrape_invalid_run_id")
         return "INVALID"
     try:
-        disposition = asyncio.run(execute_run(parsed, resolver=build_engine_resolver()))
+        disposition = asyncio.run(
+            execute_run(parsed, resolver=build_engine_resolver(), task_id=task_id)
+        )
     except SoftTimeLimitExceeded:
         # UNVERIFIED: behaviour under a real prefork pool is not tested
-        # (the test worker uses the solo pool). Best effort: mark the
-        # still-RUNNING run failed so it does not sit RUNNING forever.
+        # (the test worker uses the solo pool). Best effort: fail the
+        # still-RUNNING run (retryable) so it does not sit RUNNING.
         log.error("scrape_soft_time_limit", run_id=run_id)
-        asyncio.run(_record_soft_timeout(parsed))
-        return RunDisposition.FAILED.value
+        return asyncio.run(_finish_soft_timeout(parsed, task_id)).value
     return disposition.value
