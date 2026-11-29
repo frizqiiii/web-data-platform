@@ -60,6 +60,10 @@ class _CelerySender:
 _default_sender = _CelerySender()
 
 
+def get_default_sender() -> TaskSender:
+    return _default_sender
+
+
 def publish_runs(
     run_ids: Iterable[uuid.UUID], *, sender: TaskSender | None = None
 ) -> PublishResult:
