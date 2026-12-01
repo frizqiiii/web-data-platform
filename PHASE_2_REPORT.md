@@ -1,5 +1,7 @@
 # PHASE 2 — PROJECT & SCRAPER MANAGEMENT: Phase Report
 
+> **Update:** verification was later performed (local ruff/mypy/pytest and GitHub Actions CI, green at the Phase 3 merge). The text below is the original authoring-time report; where it says UNVERIFIED, the current status is in the README status table.
+
 **Status of this report: IMPLEMENTATION COMPLETE, VERIFICATION NOT
 YET STARTED.** Identical constraint to Phase 0/1: this authoring
 sandbox has no Docker, no live Postgres/Redis, no network to install

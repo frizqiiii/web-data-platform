@@ -1,22 +1,69 @@
 # Web Data Acquisition & Automation Platform
 
-Enterprise-grade web scraping, scheduling, and data pipeline
-platform. Built per the Master Engineering Prompt as a Modular
-Monolith API + Distributed Workers.
+[![CI](https://github.com/frizqiiii/web-data-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/frizqiiii/web-data-platform/actions/workflows/ci.yml)
+[![Security & Build](https://github.com/frizqiiii/web-data-platform/actions/workflows/security.yml/badge.svg)](https://github.com/frizqiiii/web-data-platform/actions/workflows/security.yml)
 
-**Status: Phase 0 (Foundation) — no domain features exist yet.**
-This repository currently proves the development environment works:
-API health checks, a Celery worker running a dummy task, database
-migrations, linting/formatting/type-checking, and CI. Nothing here
-scrapes anything yet.
+Web scraping, job execution and (planned) scheduling platform, built as a
+**Modular Monolith API + Distributed Celery Workers** following a phased
+Master Engineering Prompt. Every status below is backed by a command that
+was actually run; anything else is marked `UNVERIFIED` or `NOT IMPLEMENTED`.
+
+## Status (honest)
+
+| Phase | Scope | Status |
+|---|---|---|
+| 0 | Foundation: config, Docker Compose, logging, CI | PASS (CI green) |
+| 1 | Identity, organizations, RBAC, opaque Redis sessions, tenant isolation | PASS (CI green); backlog: refresh-token reuse not integration-tested against real Redis, no audit-log content test |
+| 2 | Projects, scrapers, targets, SSRF validation at creation time | PASS (CI green) |
+| 3 | Engine abstraction, HTTP engine, SSRF re-validation + DNS-rebinding IP pinning | PASS (CI green, 138 tests at merge, Docker images build) |
+| 4 / 4.5 | Execution history (`jobs`, `scrape_runs`), persistence service | Implemented; verified locally, see `PHASE_4_REPORT.md` |
+| 5a-5d | Queue dispatch + idempotency, worker DB access, retry/backoff/DLQ, execution endpoints | Implemented; 339 tests pass locally. **CI for 5d: UNVERIFIED until its PR run is green** |
+| 6 | Scheduler (cron, timezone, locking) | **NOT IMPLEMENTED** (stub) |
+| 7-18 | Data pipeline, storage, dashboard, analytics, notifications, observability, hardening, k8s/Helm/Terraform, ... | **NOT IMPLEMENTED** |
+
+The project is **not production ready** (`PRODUCTION READINESS: NOT READY`
+until the remaining phases and a final audit are done).
 
 ## 1. Architecture
 
-See `docs/architecture/overview.md` for the full diagram and
-`docs/decisions/` for the ADRs behind each major choice
-(modular monolith over microservices, Celery+Redis over Kafka).
+```mermaid
+flowchart LR
+    Client[Client] --> API[FastAPI<br/>modular monolith]
+    API --> PG[(PostgreSQL)]
+    API --> Redis[(Redis)]
+    API -- dispatch_job --> Q[[Celery queue<br/>Redis broker]]
+    Q --> W[Workers 1..N]
+    W --> Engine[Engine resolver]
+    Engine --> HTTP[HTTP engine<br/>SSRF + IP pinning]
+    Engine -.-> Stubs[Browser / Scrapy<br/>ENGINE_UNSUPPORTED]
+    W --> PG
+    W -- retries exhausted --> DLQ[(Dead-letter records)]
+    Sched[Scheduler<br/>not implemented] -.-> Q
+```
 
-## 2. Technology Stack
+Flow that is implemented and proven end to end by tests:
+`POST /api/v1/scrapers/{id}/execute` -> `dispatch_job` (idempotent) -> Celery
+queue -> worker -> HTTP engine -> `scrape_runs` row (retries with backoff and
+DLQ on permanent failure). Decisions are recorded in `docs/decisions/`
+(ADR-001 to ADR-014); see also `docs/architecture/overview.md`.
+
+## 2. Security highlights
+
+- **SSRF, two layers.** Targets are validated when created (Phase 2) and
+  re-validated at execution time. The worker resolves the hostname once,
+  rejects private, loopback, link-local (incl. cloud metadata), multicast and
+  reserved addresses, then connects to the **pinned IP** with the original
+  `Host` header and TLS SNI, so DNS rebinding cannot swap the address between
+  check and use. Redirects are followed manually, each hop re-validated and
+  re-pinned; HTTPS->HTTP downgrade is blocked. See ADR-006, ADR-009 and
+  `apps/worker/tests/engines/http/test_http_engine_pinning.py`.
+- **Tenant isolation** enforced in the service layer (ADR-004) with explicit
+  cross-tenant tests.
+- **Sessions** are opaque Redis-backed tokens with rotation (ADR-003).
+- **CI security checks:** `pip-audit` on the locked dependencies, gitleaks
+  secret scan, Docker image build (`.github/workflows/security.yml`).
+
+## 3. Technology Stack
 
 | Layer | Choice |
 |---|---|
@@ -24,22 +71,24 @@ See `docs/architecture/overview.md` for the full diagram and
 | Worker | Celery |
 | Queue/Broker | Redis |
 | Database | PostgreSQL 16 |
-| Object storage (local dev) | MinIO |
-| Frontend (Phase 9) | Next.js, TypeScript |
+| Object storage (local dev) | MinIO (service defined; not used by application code yet) |
+| Frontend (Phase 9, planned) | Next.js, TypeScript |
+| HTTP client | httpx |
+| Logging | structlog |
 | Dependency management | uv (Python), pnpm (Node) |
 | Lint/format | ruff |
 | Type checking | mypy |
 | Testing | pytest, pytest-asyncio |
 | CI | GitHub Actions |
 
-## 3. Repository Structure
+## 4. Repository Structure
 
 ```
 apps/api/         FastAPI application (modular monolith)
-apps/worker/      Celery worker (scraping engines land here from Phase 3/5)
-apps/scheduler/   Scheduler process (not implemented until Phase 6)
+apps/worker/      Celery worker, engines, tasks (retry, DLQ, sweeper)
+apps/scheduler/   Scheduler process (stub until Phase 6)
 frontend/         Dashboard (not scaffolded until Phase 9)
-packages/         Shared contracts/logging/telemetry (empty until needed)
+packages/         Shared code (security/url_safety: SSRF validation used by API and worker)
 migrations/       Alembic migrations
 infrastructure/   Docker, Kubernetes, Helm, Terraform (k8s/helm/terraform empty until Phase 16)
 docs/             Architecture, ADRs, operations, security, API docs
@@ -48,14 +97,13 @@ tests/            Cross-cutting integration/e2e/performance tests
 
 ## 4. Local Setup
 
-Prerequisites: Python 3.12, [uv](https://docs.astral.sh/uv/), Docker
+Prerequisites: Python 3.12+, [uv](https://docs.astral.sh/uv/), Docker
 and Docker Compose, Node.js + pnpm (only needed once Phase 9 starts).
 
 ```bash
-git clone <your-fork-url>
+git clone https://github.com/frizqiiii/web-data-platform.git
 cd web-data-platform
 cp .env.example .env
-uv lock                                   # first time only — generates uv.lock
 uv sync --group api --group worker --group scheduler --group dev
 ```
 
@@ -102,7 +150,7 @@ Not scaffolded yet (Phase 9). See `frontend/dashboard/README.md`.
 ## 11. Running Tests
 
 ```bash
-# Unit tests only (no live Postgres/Redis needed):
+# Unit tests only:
 uv run pytest -m "not integration"
 
 # Full suite, including integration tests (requires docker-compose up):
@@ -119,20 +167,25 @@ docker compose ps        # all services should report healthy
 
 `scheduler` is excluded from the default `up` (opt-in via
 `docker compose --profile scheduler up scheduler`) because it isn't
-implemented yet and will intentionally exit non-zero.
+implemented yet and will intentionally exit non-zero. If host port 5432 is
+taken, override the postgres port mapping in a local, untracked
+`docker-compose.override.yml`.
 
 ## 13. API Documentation
 
-Once the API is running: `http://localhost:8000/docs` (Swagger UI,
-auto-generated from FastAPI). Currently only documents `/health` and
-`/ready`.
+Once the API is running: `http://localhost:8000/docs` (Swagger UI).
+Implemented under `/api/v1`: `/auth` (register, login, refresh, logout, me),
+`/organizations`, `/projects`, `/projects/{id}/scrapers`, `/scrapers`,
+`/scrapers/{id}/targets`, `/targets`, `POST /scrapers/{id}/execute`, `/jobs`,
+`/jobs/{id}`, `/jobs/{id}/runs`, `/runs/{id}`, plus `/health` and `/ready`.
+Not implemented: pause/resume/cancel, datasets, records, exports, analytics.
 
-## 14. Security Considerations (Phase 0)
+## 14. Security Considerations
 
-No authentication/authorization exists yet — this repository has no
-protected endpoints. Secrets are never committed (`.env` is
-gitignored, only `.env.example` with placeholder values is tracked).
-Full security posture builds out starting Phase 1 (`docs/security/`).
+See "Security highlights" above and `docs/security/`. Known gaps: no
+least-privilege worker DB role, no rate limiting on job triggering, no
+CSRF/security-header review yet (all Phase 13).
+Secrets are never committed (`.env` is gitignored; only `.env.example`).
 
 ## 15. Deployment Overview
 
@@ -140,24 +193,18 @@ Not implemented. Kubernetes/Helm/Terraform directories exist as
 empty placeholders reserved for Phase 16 — populating them now with
 no application to deploy would be premature.
 
-## 16. Known Limitations (updated through Phase 4)
+## 16. Known Limitations (through Phase 5d)
 
-- Scheduler is a stub that intentionally fails (Phase 6 territory).
-- Frontend is not scaffolded (Phase 9).
-- Engines (Phase 3): the HTTP engine is real; Browser and Scrapy are
-  interface-only stubs returning `ENGINE_UNSUPPORTED` (ADR-008). Only
-  tests invoke an engine — nothing in the running system does yet.
-- Execution history (Phase 4): `jobs` / `scrape_runs` tables and a
-  tenant-scoped persistence service exist (ADR-010), but nothing calls
-  the service yet — there is no queue dispatch, retry orchestration,
-  scheduler, `POST /execute` or read endpoint (Phase 5/6). See
-  `docs/architecture/execution-command-contract.md`.
-- `Scraper.credential_reference` is a plain string identifier, NOT a
-  secret store — nothing resolves it to an actual credential, and no
-  encrypted storage exists. A scraper with this field set is not a
-  fully executable authenticated scraper (Decision #2, Phase 2 plan).
-- API responses do not use a generic `{"data", "meta"}` envelope —
-  see `docs/decisions/ADR-007-response-format-deviation.md` for why
-  this deviates from the Master Prompt.
-- See `PHASE_0_REPORT.md`, `PHASE_1_REPORT.md`, `PHASE_2_REPORT.md`
-  for the full, current list of what is and isn't verified.
+- Scheduler is a stub that intentionally fails (Phase 6); the retry sweeper
+  therefore only runs when invoked manually.
+- Frontend, datasets/records, exports, analytics, notifications: not built.
+- Browser and Scrapy engines are interface-only (`ENGINE_UNSUPPORTED`, ADR-008).
+- No real `CredentialProvider`: `Scraper.credential_reference` is only an
+  identifier, so authenticated scrapers cannot run.
+- Graceful worker shutdown and prefork time limits: UNVERIFIED
+  (`PHASE_5C_REPORT.md`).
+- No DLQ read endpoint, no run cancellation, no trigger rate limit.
+- The example.com integration test depends on a live site (violates master
+  prompt section 79; to be replaced by a local fixture server).
+- API responses do not use the `{"data","meta"}` envelope (ADR-007).
+- Per-phase detail and open gaps: `PHASE_*_REPORT.md`.
