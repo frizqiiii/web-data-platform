@@ -1,5 +1,7 @@
 # PHASE 1 — IDENTITY & MULTI-TENANCY: Phase Report
 
+> **Update:** verification was later performed (local ruff/mypy/pytest and GitHub Actions CI, green at the Phase 3 merge). The text below is the original authoring-time report; where it says UNVERIFIED, the current status is in the README status table.
+
 **Status of this report: IMPLEMENTATION COMPLETE, VERIFICATION PENDING.**
 Same constraint as Phase 0: this sandbox has no Docker, no live
 Postgres/Redis, and no network to install packages — so nothing
