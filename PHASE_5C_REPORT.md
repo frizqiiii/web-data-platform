@@ -4,20 +4,24 @@ Decisions E1–E8 approved before implementation (see ADR-013).
 
 ## Verification status (honest)
 
-Authoring sandbox: ruff check/format and `compileall` PASS (executed). The
-sandbox has no SQLAlchemy/Celery/Postgres/Redis, so EVERYTHING below is
-UNVERIFIED until run locally/CI:
+Executed by the user locally (Kali, Python 3.14.7, test Postgres 55432, Redis 56379), pre-PR:
 
 | Check | Status |
 |---|---|
-| mypy apps/ | UNVERIFIED |
-| Migration 0006 up / down / up, `alembic check` | UNVERIFIED |
-| Unit tests (retry policy, settings invariants, 0004→0006 replay vs models, drift) | UNVERIFIED |
-| Integration tests (retry, DLQ, sweeper) on real Postgres | UNVERIFIED |
-| E2E retry through real Celery worker + Redis | UNVERIFIED |
-| Graceful shutdown (SIGTERM → warm shutdown) | UNVERIFIED — manual Docker procedure below |
-| Docker image build with the new CMD | UNVERIFIED — CI docker-build |
-| Prefork time limits / SoftTimeLimitExceeded | UNVERIFIED (solo pool in tests) |
+| ruff check / format --check (154 files) | PASS |
+| mypy apps/ (120 source files) | PASS (first run: 3 typing errors, fixed, re-run clean) |
+| Migration 0006 upgrade / downgrade -1 / upgrade | PASS (after clearing leftover test rows from `dead_letters`; the downgrade guard correctly refused while 17 rows existed) |
+| `alembic check` | PASS ("No new upgrade operations detected") |
+| pytest (all, incl. retry/DLQ/sweeper integration and real Celery+Redis e2e retry) | PASS, 321 passed (was 274 after 5b) |
+| GitHub Actions CI (Python 3.12), docker-build with the new worker CMD | PASS (merged, all green) |
+| Graceful shutdown (SIGTERM -> warm shutdown) | PASS (manual Docker check, 2026-12-01; see below) |
+| Prefork time limits / SoftTimeLimitExceeded | UNVERIFIED (solo pool in tests; warm shutdown WAS verified on the prefork pool) |
+
+A real bug was found by the first local run and fixed before this report: runs with
+inconsistent ownership (run organization != job organization, left in the shared test DB by
+5a tests) crashed the sweeper on a NOT NULL violation. They are now recorded FAILED with no
+retry/DLQ/finalize, the task path handles the same case, and the sweeper isolates each run
+(two tests added).
 
 ## What changed
 
@@ -30,6 +34,7 @@ UNVERIFIED until run locally/CI:
   - `db/reclaim.py` and `tasks/maintenance.py` (`sweep`, task `reclaim_stale_runs`).
   - `tasks/scrape.py` reworked: retry scheduling after commit, safe traceback (frames only) for INTERNAL_ERROR.
 - **Infra:** worker image runs `celery` directly (exec form); compose `stop_grace_period: 400s`.
+- **Ownership safety:** runs whose organization does not match their job's are recorded FAILED only (no retry, DLQ or finalize); sweeper isolates each run.
 - **Docs:** ADR-013; notes in ADR-012 and the execution contract.
 
 ## Defaults (E1)
@@ -50,15 +55,32 @@ tests used retryable categories; they now use non-retryable ones
 - `test_scrape_celery_e2e.py` — adds a transient-failure retry through the real broker.
 - Drift: replay now covers 0006/`dead_letters`; reclaim task registered/routed; traceback cap; API default budget.
 
-## Manual verification procedure — graceful shutdown (needs you)
+## Graceful shutdown: manual verification (2026-12-01) — PASS
 
-```
-docker compose build worker && docker compose up -d postgres redis worker
-# dispatch a job whose adapter is slow, or use any running scrape, then:
-docker compose stop worker      # should wait for the task, up to 400 s
-docker compose logs worker | tail -50   # expect "Warm shutdown", task finished
-```
-Report what you see; until then this item stays UNVERIFIED.
+Executed by the user on the Kali laptop with the real worker image
+(`web-data-platform-worker`, built from `Dockerfile.worker`), prefork pool
+(concurrency 8), real Redis (56379). A temporary `slow.sleep` task (60 s,
+outside the repo) was consumed from a dedicated queue `shutdown.test`.
+`docker stop -t 400` was issued 5 s after the task started.
+
+| Observation | Result |
+|---|---|
+| `docker stop` duration | 57.6 s (waited for the in-flight task; not instant, not 400 s) |
+| Exit code | 0 (not 137, so no SIGKILL) |
+| Log | `Warm shutdown (MainProcess)`; task `succeeded in 60.003s: 'slept 60s'` |
+
+Conclusion: SIGTERM reaches the celery main process and it finishes the
+running task before exiting, on the prefork pool. This confirms the exec-form
+`CMD` + `stop_grace_period` design (ADR-013).
+
+Caveats (honest):
+- The worker was started with `docker run <image> celery -A worker.main worker ...`
+  (same exec form as the image CMD), not via `docker compose stop` with the
+  default CMD. Equivalent in signal handling, but not literally the compose path.
+- The PID 1 listing in the procedure printed the helper `sh` command (an
+  invalid check, my error), so PID 1 of the default CMD was not read directly.
+  The warm-shutdown behaviour above is the actual evidence.
+- Task time limits (soft 330 s / hard 360 s) on the prefork pool remain UNVERIFIED.
 
 ## Known gaps (tracked)
 
