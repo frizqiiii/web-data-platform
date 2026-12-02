@@ -54,6 +54,10 @@ scheduler = [
     "structlog>=24.4",
     # Phase 6 (ADR-015): cron parsing for packages/scheduling.
     "croniter>=2.0",
+    # Phase 6 stage 3 (ADR-015 D2): the scheduler's own thin database
+    # layer (scheduler/db). Same driver as the API; no app.* imports.
+    "sqlalchemy[asyncio]>=2.0",
+    "asyncpg>=0.29",
 ]
 dev = [
     "ruff>=0.7",

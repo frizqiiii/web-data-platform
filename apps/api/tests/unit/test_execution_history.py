@@ -47,6 +47,7 @@ MIGRATION_PATHS = (
     REPO_ROOT / "migrations" / "versions" / "0005_phase5b_dispatch.py",
     REPO_ROOT / "migrations" / "versions" / "0006_phase5c_retry_dlq.py",
     REPO_ROOT / "migrations" / "versions" / "0007_phase6_schedules.py",
+    REPO_ROOT / "migrations" / "versions" / "0008_phase6_job_schedule_lineage.py",
 )
 
 
@@ -126,6 +127,18 @@ class _OpRecorder:
     def create_unique_constraint(self, name: str, table: str, cols: list[str]) -> None:
         self.uniques[table][name] = tuple(cols)
 
+    def create_foreign_key(
+        self,
+        name: str,
+        source: str,
+        referent: str,
+        local_cols: list[str],
+        remote_cols: list[str],
+        ondelete: str | None = None,
+        **_: Any,
+    ) -> None:
+        self.fks[source].add((tuple(local_cols), f"{referent}.{remote_cols[0]}", ondelete))
+
 
 def _load_migration(path: Path) -> Any:
     spec = importlib.util.spec_from_file_location(f"migration_{path.stem}", path)
@@ -153,7 +166,7 @@ def _recorded_upgrade() -> _OpRecorder:
         ("schedules", Schedule),
     ],
 )
-def test_migrations_through_0007_match_models(table_name: str, model: Any) -> None:
+def test_migrations_through_0008_match_models(table_name: str, model: Any) -> None:
     recorder = _recorded_upgrade()
     table = model.__table__
 
@@ -201,7 +214,9 @@ def test_migration_chain_and_downgrade_defined() -> None:
     assert (m6.revision, m6.down_revision) == ("0006", "0005")
     m7 = _load_migration(MIGRATION_PATHS[3])
     assert (m7.revision, m7.down_revision) == ("0007", "0006")
-    assert all(callable(m.downgrade) for m in (m4, m5, m6, m7))
+    m8 = _load_migration(MIGRATION_PATHS[4])
+    assert (m8.revision, m8.down_revision) == ("0008", "0007")
+    assert all(callable(m.downgrade) for m in (m4, m5, m6, m7, m8))
 
 
 # --- state machines ---------------------------------------------------------
