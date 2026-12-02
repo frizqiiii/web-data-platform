@@ -73,3 +73,22 @@ truth, and a crashed scheduler holds no lock beyond its transaction.
 - A second small DB layer exists and is protected only by a drift test.
 - Schedule CRUD (RBAC, tenant scope, audit) arrives in stage 5; until then
   schedules can only be created directly in the database.
+
+## Stage 3 notes (claim and dispatch)
+
+- Schedules are claimed ONE per transaction (`LIMIT 1 ... FOR UPDATE OF
+  schedules SKIP LOCKED`), not a batch: short lock times and a failure only
+  rolls back one schedule. Each processed schedule leaves the due set
+  (`next_run_at` advanced beyond `now`, or NULL), so a tick always terminates.
+- `jobs.schedule_id` (migration 0008, nullable, `ON DELETE SET NULL`) records
+  lineage; NULL means a manual run. Deleting a schedule keeps its job history.
+- Skipped fires (misfire, inactive scraper, no enabled targets, duplicate)
+  still advance the schedule and set `last_run_at`; they are logged with an
+  outcome. A schedule with an invalid cron/timezone/tenant chain gets
+  `next_run_at = NULL` (it stops firing, loudly logged) instead of looping.
+- Publishing to the broker happens after commit (ADR-012); a broker outage
+  leaves runs QUEUED and the ADR-013 sweeper republishes them.
+- The claim compares `next_run_at` with the scheduler's own clock; instances
+  with skewed clocks only shift timing, not duplication (layers 1 and 2 do
+  not depend on clocks).
+- Known gap: scheduled jobs write no `audit_logs` row (system actor).

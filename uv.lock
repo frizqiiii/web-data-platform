@@ -1587,8 +1587,10 @@ dev = [
     { name = "ruff" },
 ]
 scheduler = [
+    { name = "asyncpg" },
     { name = "celery", extra = ["redis"] },
     { name = "croniter" },
+    { name = "sqlalchemy", extra = ["asyncio"] },
     { name = "structlog" },
 ]
 worker = [
@@ -1629,8 +1631,10 @@ dev = [
     { name = "ruff", specifier = ">=0.7" },
 ]
 scheduler = [
+    { name = "asyncpg", specifier = ">=0.29" },
     { name = "celery", extras = ["redis"], specifier = ">=5.4" },
     { name = "croniter", specifier = ">=2.0" },
+    { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0" },
     { name = "structlog", specifier = ">=24.4" },
 ]
 worker = [

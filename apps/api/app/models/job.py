@@ -70,6 +70,7 @@ class Job(TimestampMixin, Base):
         ),
         Index("ix_jobs_organization_id_created_at", "organization_id", "created_at"),
         Index("ix_jobs_scraper_id", "scraper_id"),
+        Index("ix_jobs_schedule_id", "schedule_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -86,6 +87,11 @@ class Job(TimestampMixin, Base):
     status: Mapped[str] = mapped_column(String(20), nullable=False, default=JobStatus.PENDING.value)
     requested_by: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    # Phase 6 (ADR-015): the schedule that produced this job; NULL for
+    # manual runs. Set by the scheduler, never by a client.
+    schedule_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("schedules.id", ondelete="SET NULL"), nullable=True
     )
     # Client-supplied Idempotency-Key (<=128 chars), unique per organization.
     idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
