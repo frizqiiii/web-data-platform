@@ -1,0 +1,75 @@
+# ADR-015: Scheduler Design (Phase 6)
+
+## Status
+
+Accepted (Phase 6). Decisions D1-D3 and the small defaults below were
+approved before implementation. Stage 1 (this change) only adds the
+`schedules` table; later stages implement the rest.
+
+## Context
+
+A `Job` is ONE requested execution of a scraper (ADR-010), not the
+recurring definition the master prompt sketches (`jobs.schedule`,
+`jobs.timezone`). `dispatch_job` lives in `apps/api` (idempotent through
+`Idempotency-Key`, ADR-012). ADR-008 and ADR-011 forbid the API and the
+worker/scheduler from importing each other. Several scheduler instances
+may run at once (Section 31/55) and must never double-fire.
+
+## Decision
+
+### D1: a `schedules` table
+
+`schedules` (scraper_id, cron_expression, IANA timezone, enabled,
+misfire_policy, misfire_grace_seconds, next_run_at, last_run_at) holds the
+recurring definition. `Job` is unchanged. Firing a schedule creates one
+Job through the same pipeline as a manual run (Section 25).
+`next_run_at` is UTC and the only value polled, via the partial index
+`ix_schedules_due` (enabled rows only).
+
+### D2: scheduler-owned thin DB layer
+
+Following ADR-011, `apps/scheduler` owns a small SQLAlchemy Core layer and
+inserts the job and run rows with SQL equivalent to `dispatch_job`. It
+imports neither `app.*` nor `worker.*`. A drift test (the only place both
+sides are imported) compares the scheduler's table declarations with the
+API models and the dispatch row shape. Rejected: moving `dispatch_job` to
+`packages/` (large refactor of Phase 1-5 code); calling the API over HTTP
+(puts the API in the scheduler's hot path).
+
+### D3: duplicate prevention in two layers
+
+1. Claim: `SELECT ... WHERE enabled AND next_run_at <= now() FOR UPDATE
+   SKIP LOCKED`, then advance `next_run_at` in the SAME transaction that
+   inserts the job. Concurrent instances skip rows another instance holds.
+2. Backstop: the job's idempotency key is deterministic,
+   `sched:{schedule_id}:{fire_time_utc_iso}`, so even a bug in layer 1
+   hits the existing unique index `(organization_id, idempotency_key)`.
+
+No leader election and no Redis lock: PostgreSQL is already the source of
+truth, and a crashed scheduler holds no lock beyond its transaction.
+
+### Defaults
+
+- `croniter` for cron parsing, stdlib `zoneinfo` for timezones.
+- DST: a wall-clock time that does not exist (spring forward) fires at the
+  next valid instant; an ambiguous time (fall back) fires once.
+- Misfire: `SKIP` (default) drops missed fire times; `RUN_ONCE` runs at most
+  one catch-up for the missed fires, only if the latest missed fire is
+  within `misfire_grace_seconds` (default 3600). No backfill flood.
+- The scheduler triggers the ADR-013 sweeper periodically with Celery
+  `send_task` to the maintenance queue.
+
+## Alternatives
+
+- Reuse `jobs` as the schedule: breaks ADR-010 and every consumer of `Job`.
+- Celery beat: schedule state lives in a file or Redis, not tenant-scoped
+  rows; no per-organization CRUD, no auditable `next_run_at`.
+- Redis lock / leader election: extra failure modes for no gain over row locks.
+
+## Consequences
+
+- One new table and migration (0007); no change to existing tables yet.
+  Lineage (`jobs.schedule_id`) is added with dispatch in stage 3.
+- A second small DB layer exists and is protected only by a drift test.
+- Schedule CRUD (RBAC, tenant scope, audit) arrives in stage 5; until then
+  schedules can only be created directly in the database.
