@@ -13,8 +13,11 @@ COPY uv.lock* ./
 RUN uv sync --group scheduler --no-dev
 
 COPY apps/scheduler ./apps/scheduler
+# packages/ holds the pure scheduling logic shared with the API (ADR-015);
+# /app on PYTHONPATH makes `packages.scheduling` importable.
+COPY packages ./packages
 
-ENV PYTHONPATH=/app/apps/scheduler
+ENV PYTHONPATH=/app/apps/scheduler:/app
 ENV PATH="/app/.venv/bin:$PATH"
 
 USER appuser

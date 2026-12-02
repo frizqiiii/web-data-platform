@@ -23,6 +23,8 @@ api = [
     # of the platform (Celery broker), reused here rather than adding
     # new infra (ADR-003).
     "redis>=5.0",
+    # Phase 6 (ADR-015): cron validation at the API boundary.
+    "croniter>=2.0",
     # Phase 1: Argon2id password hashing (approved Decision B).
     "argon2-cffi>=23.1.0",
     # Phase 1: needed for pydantic's EmailStr validator.
@@ -50,6 +52,8 @@ worker = [
 scheduler = [
     "celery[redis]>=5.4",
     "structlog>=24.4",
+    # Phase 6 (ADR-015): cron parsing for packages/scheduling.
+    "croniter>=2.0",
 ]
 dev = [
     "ruff>=0.7",
@@ -108,7 +112,7 @@ exclude = ["migrations/"]
 # untyped; ignoring missing stubs for this one third-party package
 # is the honest fix, not a blanket relaxation of mypy for our code.
 [[tool.mypy.overrides]]
-module = ["celery.*", "kombu.*"]
+module = ["celery.*", "kombu.*", "croniter.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
