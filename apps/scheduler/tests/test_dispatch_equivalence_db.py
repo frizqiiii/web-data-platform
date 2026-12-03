@@ -26,7 +26,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
-pytestmark = pytest.mark.integration
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.usefixtures("cleanup_scheduler_test_data"),
+]
 
 NOW = datetime(2031, 6, 1, 12, 0, 30, tzinfo=UTC)
 FIRE = datetime(2031, 6, 1, 12, 0, 0, tzinfo=UTC)

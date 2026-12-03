@@ -1,3 +1,11 @@
+# Inside containers `localhost` is the container itself, so the host-side
+# URLs in .env (used by pytest/alembic on the host) are overridden with
+# compose service names. `environment` wins over `env_file`.
+x-container-env: &container-env
+  DATABASE_URL: postgresql+asyncpg://platform:platform@postgres:5432/platform
+  REDIS_URL: redis://redis:6379/0
+  MINIO_ENDPOINT: minio:9000
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -25,7 +33,14 @@ services:
       timeout: 5s
       retries: 10
 
+  # Object storage is NOT part of the default `docker compose up`: no
+  # application code uses it before Phase 8, and the upstream MinIO
+  # images (minio/minio on Docker Hub and Quay) are no longer pullable,
+  # so the default stack would fail on a fresh machine. The storage
+  # backend is decided in Phase 8 (ADR). Opt in only if you already have
+  # the image: docker compose --profile storage up minio
   minio:
+    profiles: ["storage"]
     image: minio/minio:latest
     command: server /data --console-address ":9001"
     environment:
@@ -47,6 +62,7 @@ services:
       context: .
       dockerfile: infrastructure/docker/Dockerfile.api
     env_file: .env
+    environment: *container-env
     ports:
       - "8000:8000"
     depends_on:
@@ -65,6 +81,7 @@ services:
       context: .
       dockerfile: infrastructure/docker/Dockerfile.worker
     env_file: .env
+    environment: *container-env
     # Above SCRAPE_HARD_TIME_LIMIT_SECONDS (360): lets a warm shutdown
     # finish the running task before SIGKILL (ADR-013).
     stop_grace_period: 400s
@@ -74,21 +91,21 @@ services:
       redis:
         condition: service_healthy
 
-  # Scheduler is NOT part of the default `docker compose up`. Its
-  # entrypoint intentionally raises NotImplementedError until Phase 6
-  # exists (see infrastructure/docker/Dockerfile.scheduler) — starting
-  # it by default would crash-loop for no reason. Run it explicitly
-  # once you want to see that fail-fast behavior:
-  #   docker compose --profile scheduler up scheduler
+  # Phase 6 (ADR-015). Several replicas are safe: duplicate dispatch is
+  # prevented by row locking + deterministic idempotency keys, not by
+  # leader election. Health = fresh heartbeat file (scheduler.healthcheck).
   scheduler:
     build:
       context: .
       dockerfile: infrastructure/docker/Dockerfile.scheduler
     env_file: .env
+    environment: *container-env
+    stop_grace_period: 30s
     depends_on:
+      postgres:
+        condition: service_healthy
       redis:
         condition: service_healthy
-    profiles: ["scheduler"]
 
   # frontend: deliberately omitted from Phase 0. frontend/dashboard/
   # has no real Next.js application yet (see its README) — adding a

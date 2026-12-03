@@ -3,6 +3,7 @@ the worker (ADR-015 D2). The scheduler must not import `app.*` or `worker.*`
 in production code; this is the one place both sides are imported."""
 
 import pytest
+from app.core.config import Settings
 from app.models.job import Job, JobStatus
 from app.models.project import Project
 from app.models.schedule import Schedule
@@ -10,7 +11,9 @@ from app.models.scrape_run import MAX_URL_LENGTH, ScrapeRun, ScrapeRunStatus
 from app.models.scraper import Scraper, ScraperStatus
 from app.models.target import Target
 from app.services import dispatch_service
+from scheduler import loop as sched_loop
 from scheduler import publisher as sched_publisher
+from scheduler.config import SchedulerSettings
 from scheduler.db import tables as st
 from sqlalchemy import Table
 from worker.core import dispatch as worker_dispatch
@@ -55,3 +58,14 @@ def test_status_and_limit_literals_match_api() -> None:
 def test_publisher_constants_match_worker() -> None:
     assert sched_publisher.SCRAPE_TARGET_TASK_NAME == worker_dispatch.SCRAPE_TARGET_TASK_NAME
     assert sched_publisher.QUEUE_SCRAPE_DEFAULT == worker_dispatch.QUEUE_SCRAPE_DEFAULT
+
+
+def test_sweeper_trigger_constants_match_worker() -> None:
+    assert sched_loop.RECLAIM_TASK_NAME == worker_dispatch.RECLAIM_TASK_NAME
+    assert sched_loop.QUEUE_MAINTENANCE == worker_dispatch.QUEUE_MAINTENANCE
+
+
+def test_default_retry_budget_matches_api() -> None:
+    api_default = Settings.model_fields["job_default_max_attempts"].default
+    sched_default = SchedulerSettings.model_fields["job_default_max_attempts"].default
+    assert sched_default == api_default

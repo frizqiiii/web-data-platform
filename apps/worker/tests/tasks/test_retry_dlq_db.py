@@ -435,6 +435,25 @@ async def test_sweep_dead_letters_an_abandoned_run_with_no_attempts_left() -> No
     assert (await _job(s.job_id)).status == "FAILED"
 
 
+async def _defuse_other_stale_queued_runs(keep: uuid.UUID) -> None:
+    """The sweeper republishes only the OLDEST 100 stale QUEUED runs per pass.
+    Other tests (and earlier sessions) leave never-executed QUEUED runs behind;
+    on a long-lived development database they crowd this test's own stale run
+    out of that window. Re-date every other stale QUEUED run to "now" so this
+    test sees only its own data. Fresh databases (CI) are unaffected."""
+    async with AsyncSessionLocal() as db:
+        await db.execute(
+            text(
+                "UPDATE scrape_runs SET created_at = now(), "
+                "not_before = CASE WHEN not_before IS NULL THEN NULL ELSE now() END "
+                "WHERE status = 'QUEUED' AND id <> :keep "
+                "AND coalesce(not_before, created_at) < now() - interval '5 minutes'"
+            ),
+            {"keep": keep},
+        )
+        await db.commit()
+
+
 @pytest.mark.asyncio
 async def test_sweep_republishes_stale_queued_runs_but_not_pending_retries() -> None:
     stale = await _seed()
@@ -444,6 +463,8 @@ async def test_sweep_republishes_stale_queued_runs_but_not_pending_retries() -> 
             {"id": stale.run_ids[0]},
         )
         await db.commit()
+
+    await _defuse_other_stale_queued_runs(stale.run_ids[0])
 
     retrying = await _seed()
     await _go(retrying.run_ids[0], Script(fail_result(TRANSIENT, True)), Scheduler())

@@ -22,9 +22,9 @@ ENV PATH="/app/.venv/bin:$PATH"
 
 USER appuser
 
-# NOTE: scheduler.main currently raises NotImplementedError by design
-# (Phase 6 not yet built). This container WILL exit non-zero if
-# started — that is intentional, not a bug. It is not included by
-# default in docker-compose.yml (opt-in via the "scheduler" profile)
-# so it doesn't crash-loop in a normal `docker compose up`.
-CMD ["uv", "run", "python", "-m", "scheduler.main"]
+# Liveness: the loop refreshes a heartbeat file after every successful
+# tick; the check fails when it is missing or stale (scheduler/heartbeat.py).
+HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=3 \
+  CMD ["python", "-m", "scheduler.healthcheck"]
+
+CMD ["python", "-m", "scheduler.main"]
