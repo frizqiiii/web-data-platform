@@ -13,8 +13,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build api and worker images
-        run: docker compose build api worker
+      - name: Build api, worker and scheduler images
+        run: docker compose build api worker scheduler
 
   dependency-audit:
     runs-on: ubuntu-latest

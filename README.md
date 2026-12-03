@@ -18,7 +18,7 @@ was actually run; anything else is marked `UNVERIFIED` or `NOT IMPLEMENTED`.
 | 3 | Engine abstraction, HTTP engine, SSRF re-validation + DNS-rebinding IP pinning | PASS (CI green, 138 tests at merge, Docker images build) |
 | 4 / 4.5 | Execution history (`jobs`, `scrape_runs`), persistence service | Implemented; verified locally, see `PHASE_4_REPORT.md` |
 | 5a-5d | Queue dispatch + idempotency, worker DB access, retry/backoff/DLQ, execution endpoints | Implemented; 339 tests pass locally. **CI for 5d: UNVERIFIED until its PR run is green** |
-| 6 | Scheduler (cron, timezone, locking) | **NOT IMPLEMENTED** (stub) |
+| 6 | Scheduler: cron, timezone/DST, SKIP LOCKED claim, multi-instance safe dispatch, loop process | **PARTIAL**: stages 1-3 merged and CI green; stage 4 (process, heartbeat, sweeper trigger) implemented, verification pending; schedule CRUD API not built yet (schedules can only be inserted in the database) |
 | 7-18 | Data pipeline, storage, dashboard, analytics, notifications, observability, hardening, k8s/Helm/Terraform, ... | **NOT IMPLEMENTED** |
 
 The project is **not production ready** (`PRODUCTION READINESS: NOT READY`
@@ -71,7 +71,7 @@ DLQ on permanent failure). Decisions are recorded in `docs/decisions/`
 | Worker | Celery |
 | Queue/Broker | Redis |
 | Database | PostgreSQL 16 |
-| Object storage (local dev) | MinIO (service defined; not used by application code yet) |
+| Object storage (local dev) | not started by default (see Known Limitations); backend chosen in Phase 8 |
 | Frontend (Phase 9, planned) | Next.js, TypeScript |
 | HTTP client | httpx |
 | Logging | structlog |
@@ -86,7 +86,7 @@ DLQ on permanent failure). Decisions are recorded in `docs/decisions/`
 ```
 apps/api/         FastAPI application (modular monolith)
 apps/worker/      Celery worker, engines, tasks (retry, DLQ, sweeper)
-apps/scheduler/   Scheduler process (stub until Phase 6)
+apps/scheduler/   Scheduler process: loop, claim/dispatch, heartbeat (ADR-015)
 frontend/         Dashboard (not scaffolded until Phase 9)
 packages/         Shared code (security/url_safety: SSRF validation used by API and worker)
 migrations/       Alembic migrations
@@ -139,9 +139,18 @@ uv run celery -A worker.main worker --loglevel=INFO --app-dir apps/worker
 
 ## 9. Running the Scheduler
 
-Not implemented yet (Phase 6). Running it will raise
-`NotImplementedError` on purpose — see
-`apps/scheduler/scheduler/main.py`.
+```bash
+uv run python -m scheduler.main        # runs until SIGTERM/SIGINT
+```
+
+Each tick claims due schedules (`FOR UPDATE SKIP LOCKED`), creates one job
+per fire through the same rows as a manual run, publishes the runs after
+commit and, every `SWEEPER_INTERVAL_SECONDS`, triggers the retry/DLQ
+sweeper. Several instances may run at once. Settings (all optional except the
+two URLs): `POLL_INTERVAL_SECONDS` (5), `BATCH_SIZE` (50),
+`SWEEPER_INTERVAL_SECONDS` (60), `JOB_DEFAULT_MAX_ATTEMPTS` (3),
+`HEARTBEAT_PATH`, `HEARTBEAT_MAX_AGE_SECONDS`. Health is a heartbeat file
+checked by `python -m scheduler.healthcheck` (Docker HEALTHCHECK).
 
 ## 10. Running the Frontend
 
@@ -165,9 +174,8 @@ docker compose up -d --build
 docker compose ps        # all services should report healthy
 ```
 
-`scheduler` is excluded from the default `up` (opt-in via
-`docker compose --profile scheduler up scheduler`) because it isn't
-implemented yet and will intentionally exit non-zero. If host port 5432 is
+`scheduler` now starts with the rest of the stack and reports healthy while
+its heartbeat is fresh. If host port 5432 is
 taken, override the postgres port mapping in a local, untracked
 `docker-compose.override.yml`.
 
@@ -195,8 +203,8 @@ no application to deploy would be premature.
 
 ## 16. Known Limitations (through Phase 5d)
 
-- Scheduler is a stub that intentionally fails (Phase 6); the retry sweeper
-  therefore only runs when invoked manually.
+- Schedules cannot be created through the API yet (stage 5); scheduled jobs
+  write no audit_logs row (system actor).
 - Frontend, datasets/records, exports, analytics, notifications: not built.
 - Browser and Scrapy engines are interface-only (`ENGINE_UNSUPPORTED`, ADR-008).
 - No real `CredentialProvider`: `Scraper.credential_reference` is only an
@@ -207,4 +215,5 @@ no application to deploy would be premature.
 - The example.com integration test depends on a live site (violates master
   prompt section 79; to be replaced by a local fixture server).
 - API responses do not use the `{"data","meta"}` envelope (ADR-007).
+- Object storage: the compose `minio` service is behind the `storage` profile because the upstream MinIO images were withdrawn (Docker Hub and Quay pulls are denied); nothing uses object storage before Phase 8, where the backend will be decided in an ADR.
 - Per-phase detail and open gaps: `PHASE_*_REPORT.md`.

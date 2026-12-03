@@ -92,3 +92,21 @@ truth, and a crashed scheduler holds no lock beyond its transaction.
   with skewed clocks only shift timing, not duplication (layers 1 and 2 do
   not depend on clocks).
 - Known gap: scheduled jobs write no `audit_logs` row (system actor).
+
+## Stage 4 notes (process)
+
+- The loop (`scheduler/loop.py`) is dependency-injected and unit-tested
+  without a database or broker. A failing tick is logged and survived; the
+  heartbeat is refreshed only after a tick that reached the database, so a
+  persistent failure turns the container unhealthy (file heartbeat checked by
+  `python -m scheduler.healthcheck`; no open port).
+- Run ids are published after commit; broker failure leaves runs QUEUED for
+  the ADR-013 sweeper. The sweeper is triggered every
+  `SWEEPER_INTERVAL_SECONDS` through a Celery task on the maintenance queue.
+  Every instance triggers it, which is harmless because the sweeper claims
+  rows with compare-and-swap.
+- `POLL_INTERVAL_SECONDS` is capped below the on-time tolerance of
+  `decide_due` (120 s) so normal polling lag is never treated as a misfire.
+- Graceful shutdown: SIGTERM/SIGINT finish the current iteration (each
+  dispatch transaction is short), dispose the engine and exit; compose gives
+  30 s.

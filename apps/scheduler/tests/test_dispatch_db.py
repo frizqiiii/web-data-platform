@@ -32,7 +32,10 @@ from sqlalchemy.pool import NullPool
 
 from packages.scheduling.firetime import idempotency_key
 
-pytestmark = pytest.mark.integration
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.usefixtures("cleanup_scheduler_test_data"),
+]
 
 NOW = datetime(2031, 6, 1, 12, 0, 30, tzinfo=UTC)
 FIRE = datetime(2031, 6, 1, 12, 0, 0, tzinfo=UTC)
