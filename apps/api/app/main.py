@@ -8,6 +8,8 @@ from app.modules.auth.router import router as auth_router
 from app.modules.executions.router import jobs_router, runs_router, scraper_execute_router
 from app.modules.organizations.router import router as organizations_router
 from app.modules.projects.router import router as projects_router
+from app.modules.schedules.router import router as schedules_router
+from app.modules.schedules.router import scraper_schedules_router
 from app.modules.scrapers.router import project_scrapers_router
 from app.modules.scrapers.router import router as scrapers_router
 from app.modules.targets.router import router as targets_router
@@ -34,3 +36,5 @@ app.include_router(targets_router, prefix="/api/v1")
 app.include_router(scraper_execute_router, prefix="/api/v1")
 app.include_router(jobs_router, prefix="/api/v1")
 app.include_router(runs_router, prefix="/api/v1")
+app.include_router(scraper_schedules_router, prefix="/api/v1")
+app.include_router(schedules_router, prefix="/api/v1")

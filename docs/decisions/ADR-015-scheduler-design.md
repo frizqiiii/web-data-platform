@@ -110,3 +110,30 @@ truth, and a crashed scheduler holds no lock beyond its transaction.
 - Graceful shutdown: SIGTERM/SIGINT finish the current iteration (each
   dispatch transaction is short), dispose the engine and exit; compose gives
   30 s.
+
+## Stage 5 notes (schedule API)
+
+- Routes: `POST/GET /scrapers/{id}/schedules`, `GET /schedules?organization_id=`,
+  `GET/PATCH/DELETE /schedules/{id}`, `POST /schedules/{id}/pause|resume`.
+- Roles: create, update and delete need MANAGER (defining what runs and when,
+  like targets); pause/resume need OPERATOR (like a manual execute); reads
+  need VIEWER. Non-members and unknown ids both get 404 (ADR-004).
+  `organization_id` and `project_id` come from the verified scraper, never from
+  the request body.
+- Validation uses `packages.scheduling` (the scheduler's own code): 5-field
+  cron, IANA timezone, and the expression must have a future occurrence (else
+  422). Misfire grace is capped at 7 days.
+- `next_run_at` handling: set on create when enabled; recomputed from "now" on a
+  cron/timezone change and on resume (the paused period is never caught up);
+  NULL while paused. PATCH writes only the changed columns, so it never
+  overwrites `next_run_at`/`last_run_at` the scheduler advanced concurrently.
+  `enabled` is changed only through pause/resume.
+- Limits: at most 20 schedules per scraper (soft cap; two concurrent creates can
+  overshoot by one). Scheduling an ARCHIVED scraper is 409. A schedule for a
+  scraper that later becomes inactive stays and fires are skipped by the
+  scheduler (`SKIPPED_SCRAPER_INACTIVE`).
+- Audit: `SCHEDULE_CREATED/UPDATED/PAUSED/RESUMED/DELETED` with user,
+  organization and scraper id. No-op pause/resume/patch writes no row.
+  Scheduled JOBS still write no audit row (system actor, stage 3 gap).
+- Not done: no minimum interval beyond cron's one minute; schedules cannot be
+  moved between scrapers; no per-organization schedule quota.

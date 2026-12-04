@@ -18,7 +18,7 @@ was actually run; anything else is marked `UNVERIFIED` or `NOT IMPLEMENTED`.
 | 3 | Engine abstraction, HTTP engine, SSRF re-validation + DNS-rebinding IP pinning | PASS (CI green, 138 tests at merge, Docker images build) |
 | 4 / 4.5 | Execution history (`jobs`, `scrape_runs`), persistence service | Implemented; verified locally, see `PHASE_4_REPORT.md` |
 | 5a-5d | Queue dispatch + idempotency, worker DB access, retry/backoff/DLQ, execution endpoints | Implemented; 339 tests pass locally. **CI for 5d: UNVERIFIED until its PR run is green** |
-| 6 | Scheduler: cron, timezone/DST, SKIP LOCKED claim, multi-instance safe dispatch, loop process | **PARTIAL**: stages 1-3 merged and CI green; stage 4 (process, heartbeat, sweeper trigger) implemented, verification pending; schedule CRUD API not built yet (schedules can only be inserted in the database) |
+| 6 | Scheduler: cron, timezone/DST, SKIP LOCKED claim, multi-instance safe dispatch, loop process | **PARTIAL**: stages 1-4 merged and CI green, scheduler container verified in Docker; stage 5 (schedule CRUD API with RBAC, tenant scope, pause/resume, audit) implemented, verification pending; docs and phase report (stage 6) not written yet |
 | 7-18 | Data pipeline, storage, dashboard, analytics, notifications, observability, hardening, k8s/Helm/Terraform, ... | **NOT IMPLEMENTED** |
 
 The project is **not production ready** (`PRODUCTION READINESS: NOT READY`
@@ -38,7 +38,7 @@ flowchart LR
     Engine -.-> Stubs[Browser / Scrapy<br/>ENGINE_UNSUPPORTED]
     W --> PG
     W -- retries exhausted --> DLQ[(Dead-letter records)]
-    Sched[Scheduler<br/>not implemented] -.-> Q
+    Sched[Scheduler process<br/>cron, claim, dispatch] -.-> Q
 ```
 
 Flow that is implemented and proven end to end by tests:
@@ -152,6 +152,23 @@ two URLs): `POLL_INTERVAL_SECONDS` (5), `BATCH_SIZE` (50),
 `HEARTBEAT_PATH`, `HEARTBEAT_MAX_AGE_SECONDS`. Health is a heartbeat file
 checked by `python -m scheduler.healthcheck` (Docker HEALTHCHECK).
 
+### Schedule API
+
+| Method | Path | Minimum role |
+|---|---|---|
+| `POST` | `/api/v1/scrapers/{id}/schedules` | MANAGER |
+| `GET` | `/api/v1/scrapers/{id}/schedules` | VIEWER |
+| `GET` | `/api/v1/schedules?organization_id=...` (filters `scraper_id`, `enabled`) | VIEWER |
+| `GET` | `/api/v1/schedules/{id}` | VIEWER |
+| `PATCH` | `/api/v1/schedules/{id}` (cron, timezone, misfire policy/grace) | MANAGER |
+| `POST` | `/api/v1/schedules/{id}/pause` and `/resume` | OPERATOR |
+| `DELETE` | `/api/v1/schedules/{id}` (job history is kept) | MANAGER |
+
+Cron is the standard 5-field form; `timezone` is an IANA name (default `UTC`).
+`next_run_at` is computed by the server. A schedule of another organization
+is indistinguishable from one that does not exist (404). Every mutation is
+written to `audit_logs`.
+
 ## 10. Running the Frontend
 
 Not scaffolded yet (Phase 9). See `frontend/dashboard/README.md`.
@@ -203,8 +220,8 @@ no application to deploy would be premature.
 
 ## 16. Known Limitations (through Phase 5d)
 
-- Schedules cannot be created through the API yet (stage 5); scheduled jobs
-  write no audit_logs row (system actor).
+- Scheduled jobs write no audit_logs row (system actor); schedule changes are
+  audited, the resulting jobs are not.
 - Frontend, datasets/records, exports, analytics, notifications: not built.
 - Browser and Scrapy engines are interface-only (`ENGINE_UNSUPPORTED`, ADR-008).
 - No real `CredentialProvider`: `Scraper.credential_reference` is only an
