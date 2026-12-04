@@ -137,3 +137,20 @@ truth, and a crashed scheduler holds no lock beyond its transaction.
   Scheduled JOBS still write no audit row (system actor, stage 3 gap).
 - Not done: no minimum interval beyond cron's one minute; schedules cannot be
   moved between scrapers; no per-organization schedule quota.
+
+## Stage 6 notes (high availability, Section 55)
+
+- Locking: no leader election and no external lock. Coordination is the row
+  lock taken by `FOR UPDATE SKIP LOCKED` inside one short transaction per
+  schedule; the lock disappears with the transaction.
+- Failover: when an instance dies mid-transaction, PostgreSQL rolls back, the
+  schedule remains due, and another instance claims it on its next poll. With
+  one instance, fires wait and are then treated as missed.
+- Missed jobs: per-schedule `SKIP` or `RUN_ONCE` within a grace window; never
+  a backfill.
+- Duplicate prevention: the claim, plus the deterministic idempotency key and
+  its unique index as a backstop.
+- The sweeper trigger depends on at least one running scheduler.
+- Verified at the database level with concurrent engines; a multi-container
+  run is documented as an exercise in `docs/operations/README.md` and is
+  UNVERIFIED. Evidence: `PHASE_6_REPORT.md`.
