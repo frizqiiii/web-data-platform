@@ -17,6 +17,7 @@ import uuid
 from dataclasses import dataclass
 
 import pytest
+import pytest_asyncio
 from app.core.database import AsyncSessionLocal
 from app.models.dead_letter import DeadLetter
 from app.models.job import Job
@@ -202,6 +203,24 @@ async def _make_stale_running(run_id: uuid.UUID, job_id: uuid.UUID, age: str = "
         await db.execute(
             text("UPDATE jobs SET status='RUNNING', started_at=now() WHERE id = :id"),
             {"id": job_id},
+        )
+        await db.commit()
+
+
+@pytest_asyncio.fixture(loop_scope="session", autouse=True)
+async def _park_foreign_stale_running_runs() -> None:
+    """sweep() reclaims only the OLDEST 100 stale RUNNING runs per pass. Runs
+    left behind by earlier tests or sessions pile up in a long-lived development
+    database and crowd a test's own stale run out of that window. Before each
+    test, re-date every pre-existing stale RUNNING run to "now" so a test sees
+    only the data it creates itself. Runs before the test body, so it never
+    touches the test's own runs. Fresh databases (CI) are unaffected."""
+    async with AsyncSessionLocal() as db:
+        await db.execute(
+            text(
+                "UPDATE scrape_runs SET started_at = now() "
+                "WHERE status = 'RUNNING' AND started_at < now() - interval '5 minutes'"
+            )
         )
         await db.commit()
 

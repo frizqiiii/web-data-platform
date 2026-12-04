@@ -33,6 +33,7 @@ from app.core.sessions import AsyncKeyValueStore, SessionStore
 from app.models.job import Job
 from app.models.organization_member import OrganizationMember, OrgRole
 from app.models.project import Project
+from app.models.schedule import Schedule
 from app.models.scrape_run import ScrapeRun
 from app.models.scraper import Scraper
 from app.models.target import Target
@@ -298,6 +299,44 @@ async def require_run(
     if membership is None or not role_satisfies(membership.role, OrgRole.VIEWER.value):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Run not found")
     return run
+
+
+# --- Phase 6: schedules (ADR-015) -------------------------------------------
+# Same 404-not-403 rule: a schedule of another organization looks exactly
+# like one that does not exist. The role is checked after existence and
+# membership, so a viewer probing a manager-only route learns nothing new.
+
+
+async def require_schedule(
+    schedule_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Schedule:
+    schedule = await db.scalar(select(Schedule).where(Schedule.id == schedule_id))
+    if schedule is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Schedule not found")
+    membership = await get_membership(
+        db, user_id=current_user.id, organization_id=schedule.organization_id
+    )
+    if membership is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Schedule not found")
+    return schedule
+
+
+def require_schedule_role(minimum_role: str):
+    async def _check(
+        schedule: Schedule = Depends(require_schedule),
+        current_user: User = Depends(get_current_user),
+        db: AsyncSession = Depends(get_db),
+    ) -> Schedule:
+        membership = await get_membership(
+            db, user_id=current_user.id, organization_id=schedule.organization_id
+        )
+        if membership is None or not role_satisfies(membership.role, minimum_role):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Insufficient role")
+        return schedule
+
+    return _check
 
 
 def get_task_sender() -> TaskSender:
