@@ -35,7 +35,7 @@ This is the baseline architecture from the Master Engineering Prompt
              │           Data Processing            (Phase 7)
              │                  │
              └──────────────────┘
-                     Scheduler                       (raises NotImplementedError — Phase 6)
+                     Scheduler                       (Phase 6)
                          │
                          ▼
                        Queue

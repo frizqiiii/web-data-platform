@@ -18,7 +18,7 @@ was actually run; anything else is marked `UNVERIFIED` or `NOT IMPLEMENTED`.
 | 3 | Engine abstraction, HTTP engine, SSRF re-validation + DNS-rebinding IP pinning | PASS (CI green, 138 tests at merge, Docker images build) |
 | 4 / 4.5 | Execution history (`jobs`, `scrape_runs`), persistence service | Implemented; verified locally, see `PHASE_4_REPORT.md` |
 | 5a-5d | Queue dispatch + idempotency, worker DB access, retry/backoff/DLQ, execution endpoints | Implemented; 339 tests pass locally. **CI for 5d: UNVERIFIED until its PR run is green** |
-| 6 | Scheduler: cron, timezone/DST, SKIP LOCKED claim, multi-instance safe dispatch, loop process | **PARTIAL**: stages 1-4 merged and CI green, scheduler container verified in Docker; stage 5 (schedule CRUD API with RBAC, tenant scope, pause/resume, audit) implemented, verification pending; docs and phase report (stage 6) not written yet |
+| 6 | Scheduler: cron, timezone/DST, SKIP LOCKED claim, multi-instance safe dispatch, loop process | **PASS** against the acceptance criterion: 468 tests pass locally, scheduler container verified in Docker, see `PHASE_6_REPORT.md`. UNVERIFIED: multi-container run, a real sweeper trigger, CI on `main` after stage 5 |
 | 7-18 | Data pipeline, storage, dashboard, analytics, notifications, observability, hardening, k8s/Helm/Terraform, ... | **NOT IMPLEMENTED** |
 
 The project is **not production ready** (`PRODUCTION READINESS: NOT READY`
@@ -202,8 +202,9 @@ Once the API is running: `http://localhost:8000/docs` (Swagger UI).
 Implemented under `/api/v1`: `/auth` (register, login, refresh, logout, me),
 `/organizations`, `/projects`, `/projects/{id}/scrapers`, `/scrapers`,
 `/scrapers/{id}/targets`, `/targets`, `POST /scrapers/{id}/execute`, `/jobs`,
-`/jobs/{id}`, `/jobs/{id}/runs`, `/runs/{id}`, plus `/health` and `/ready`.
-Not implemented: pause/resume/cancel, datasets, records, exports, analytics.
+`/jobs/{id}`, `/jobs/{id}/runs`, `/runs/{id}`, `/scrapers/{id}/schedules`, `/schedules`, plus
+`/health` and `/ready`. Not implemented: job cancellation, datasets, records,
+exports, analytics.
 
 ## 14. Security Considerations
 
@@ -218,10 +219,13 @@ Not implemented. Kubernetes/Helm/Terraform directories exist as
 empty placeholders reserved for Phase 16 — populating them now with
 no application to deploy would be premature.
 
-## 16. Known Limitations (through Phase 5d)
+## 16. Known Limitations (through Phase 6)
 
 - Scheduled jobs write no audit_logs row (system actor); schedule changes are
   audited, the resulting jobs are not.
+- The scheduler is the only thing that triggers the retry/DLQ sweeper, and
+  it has no restart policy yet; scheduler observability is logs plus a
+  heartbeat health check (no metrics). See `docs/operations/README.md`.
 - Frontend, datasets/records, exports, analytics, notifications: not built.
 - Browser and Scrapy engines are interface-only (`ENGINE_UNSUPPORTED`, ADR-008).
 - No real `CredentialProvider`: `Scraper.credential_reference` is only an
