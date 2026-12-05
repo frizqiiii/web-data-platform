@@ -18,7 +18,7 @@ for a genuine programming bug; that is not something this contract
 tries to catch or convert.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from uuid import UUID
 
@@ -72,6 +72,11 @@ class ExecutionResult:
     duration_ms: int
     safe_response_headers: dict[str, str]
     error: ExecutionError | None
+    # Phase 7 (ADR-016 D1): the response body, in memory only, and only when
+    # the scraper has extraction rules and the response was 2xx. Never
+    # persisted, never logged: excluded from repr and comparison so it can
+    # not leak through a log line or an assertion diff.
+    body: bytes | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         # Fail loudly on an internally-inconsistent result rather

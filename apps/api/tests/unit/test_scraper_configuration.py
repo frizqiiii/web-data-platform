@@ -4,10 +4,12 @@
 import pytest
 from app.models.scraper import ScraperEngine
 from app.schemas.scraper_configuration import (
+    MAX_EXTRACTION_JSON_CHARS,
     BrowserEngineConfig,
     HttpEngineConfig,
     ScraperConfiguration,
     default_configuration_for_engine,
+    dump_configuration,
 )
 from pydantic import TypeAdapter, ValidationError
 
@@ -64,3 +66,40 @@ def test_default_configuration_for_engine_matches_schema_defaults() -> None:
     defaults = default_configuration_for_engine(ScraperEngine.HTTP.value)
     assert defaults["timeout_seconds"] == 30
     assert defaults["engine"] == "HTTP"
+
+
+# --- Phase 7: optional extraction rules (ADR-016) ---------------------------
+
+_EXTRACTION = {
+    "dataset_id": "00000000-0000-0000-0000-000000000001",
+    "parser": "html",
+    "record_selector": "div.p",
+    "fields": {"sku": {"selector": ".sku"}},
+}
+
+
+def test_extraction_is_optional_and_absent_from_stored_defaults() -> None:
+    assert HttpEngineConfig().extraction is None
+    assert "extraction" not in default_configuration_for_engine(ScraperEngine.HTTP.value)
+    assert "extraction" not in dump_configuration(HttpEngineConfig())
+
+
+def test_extraction_is_kept_when_set() -> None:
+    dumped = dump_configuration(HttpEngineConfig(extraction=_EXTRACTION))
+    assert dumped["extraction"] == _EXTRACTION
+
+
+def test_extraction_is_http_only() -> None:
+    with pytest.raises(ValidationError):
+        _adapter.validate_python({"engine": "BROWSER", "extraction": _EXTRACTION})
+    with pytest.raises(ValidationError):
+        _adapter.validate_python({"engine": "SCRAPY", "extraction": _EXTRACTION})
+    parsed = _adapter.validate_python({"engine": "HTTP", "extraction": _EXTRACTION})
+    assert isinstance(parsed, HttpEngineConfig) and parsed.extraction == _EXTRACTION
+
+
+def test_extraction_must_be_an_object_and_bounded() -> None:
+    with pytest.raises(ValidationError):
+        HttpEngineConfig(extraction="nope")  # type: ignore[arg-type]
+    with pytest.raises(ValidationError):
+        HttpEngineConfig(extraction={"fields": {"a": "x" * MAX_EXTRACTION_JSON_CHARS}})

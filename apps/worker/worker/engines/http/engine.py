@@ -69,6 +69,10 @@ from packages.security.url_safety import (
 )
 
 DEFAULT_MAX_RESPONSE_BYTES = 20_000_000
+# Tighter cap when the body is retained for extraction (ADR-016 D1). Must equal
+# packages.pipeline.parse.Limits().max_parse_bytes (drift-tested): a body the
+# parser would refuse is not worth buffering.
+EXTRACTION_MAX_BODY_BYTES = 5 * 1024 * 1024
 DEFAULT_MAX_REDIRECTS = 5
 _SAFE_RESPONSE_HEADERS = {"content-type", "content-length", "last-modified", "etag"}
 _REJECTED_CONFIG_HEADER_NAMES = {"host", "authorization"}
@@ -173,6 +177,7 @@ class HttpEngineAdapter:
 
         max_redirects = int(config.get("max_redirects", DEFAULT_MAX_REDIRECTS))
         max_response_bytes = int(config.get("max_response_bytes", DEFAULT_MAX_RESPONSE_BYTES))
+        wants_body = bool(config.get("extraction"))
         connect_timeout = min(5, context.timeout_seconds)
         timeout = httpx.Timeout(
             connect=connect_timeout,
@@ -286,14 +291,23 @@ class HttpEngineAdapter:
                         continue
 
                     # Final (non-redirect) response for this execution.
+                    # With extraction configured the body is retained (2xx
+                    # only) under the tighter pipeline cap; otherwise it is
+                    # counted and discarded exactly as before.
+                    keep_body = wants_body and 200 <= response.status_code < 300
+                    limit = (
+                        min(max_response_bytes, EXTRACTION_MAX_BODY_BYTES)
+                        if keep_body
+                        else max_response_bytes
+                    )
                     try:
-                        size = await _drain_with_limit(response, max_response_bytes)
+                        size, body = await _read_body(response, limit, keep=keep_body)
                     except _ResponseTooLarge:
                         return self._fail(
                             context,
                             start,
                             ErrorCategory.RESPONSE_TOO_LARGE,
-                            f"response exceeded max_response_bytes={max_response_bytes}",
+                            f"response exceeded max_response_bytes={limit}",
                             retryable=False,
                         )
 
@@ -321,6 +335,7 @@ class HttpEngineAdapter:
                             duration_ms=duration_ms,
                             safe_response_headers=safe_headers,
                             error=None,
+                            body=body,
                         )
 
                     retryable = is_retryable_http_error(response.status_code)
@@ -395,17 +410,24 @@ class _ResponseTooLarge(Exception):
     pass
 
 
-async def _drain_with_limit(response: httpx.Response, max_bytes: int) -> int:
+async def _read_body(
+    response: httpx.Response, max_bytes: int, *, keep: bool
+) -> tuple[int, bytes | None]:
     """Streams the (already-decompressed, per httpx's transport-level
     content decoding) response body, counting bytes as they arrive,
     and aborts the instant the limit is crossed — never buffering the
-    full body first and checking size after."""
+    full body first and checking size after. Chunks are only kept when
+    `keep` is set (extraction configured, ADR-016 D1); otherwise they are
+    counted and dropped."""
     total = 0
+    chunks: list[bytes] = []
     async for chunk in response.aiter_bytes():
         total += len(chunk)
         if total > max_bytes:
             raise _ResponseTooLarge()
-    return total
+        if keep:
+            chunks.append(chunk)
+    return total, (b"".join(chunks) if keep else None)
 
 
 def _elapsed_ms(start: float) -> int:

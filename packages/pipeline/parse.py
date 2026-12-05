@@ -9,14 +9,17 @@ result.
 
 from __future__ import annotations
 
+import codecs
 import json
+import re
 import time
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, XMLParsedAsHTMLWarning
 from bs4.element import Tag
 
 from packages.pipeline.errors import (
@@ -45,6 +48,25 @@ class Limits:
 
 
 DEFAULT_LIMITS = Limits()
+
+
+_CHARSET_RE = re.compile(r"""charset\s*=\s*["']?([A-Za-z0-9._:-]{1,40})""", re.IGNORECASE)
+
+
+def encoding_from_content_type(content_type: str | None) -> str:
+    """Charset named by a Content-Type header, else utf-8.
+
+    Unknown labels fall back to utf-8 instead of failing the run: a wrong
+    guess only produces replacement characters, which validation catches.
+    """
+    if content_type:
+        m = _CHARSET_RE.search(content_type)
+        if m:
+            try:
+                return codecs.lookup(m.group(1)).name
+            except LookupError:
+                pass
+    return "utf-8"
 
 
 def parse_document(
@@ -76,7 +98,12 @@ def _parse_html(
     text: str, config: ExtractionConfig, limits: Limits, clock: Callable[[], float]
 ) -> list[RawRecord]:
     deadline = clock() + limits.max_extract_seconds
-    soup = BeautifulSoup(text, "html.parser")
+    with warnings.catch_warnings():
+        # Pages that start with <?xml ...?> trigger this on every parse; we
+        # deliberately use the HTML parser for them (no XML features, no
+        # entity expansion), so the warning is only log noise.
+        warnings.simplefilter("ignore", XMLParsedAsHTMLWarning)
+        soup = BeautifulSoup(text, "html.parser")
     # iselect() is lazy, so a hostile page cannot make us build a huge list
     # before the record cap trips.
     elements: list[Tag] = []

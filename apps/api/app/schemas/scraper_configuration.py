@@ -15,11 +15,14 @@ migration, or any existing engine's schema (this is what Section 6's
 separation is for).
 """
 
-from typing import Annotated, Literal
+import json
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.models.scraper import ScraperEngine
+
+MAX_EXTRACTION_JSON_CHARS = 64_000
 
 
 class HttpEngineConfig(BaseModel):
@@ -38,6 +41,19 @@ class HttpEngineConfig(BaseModel):
     # engine itself falls back to when the key is absent, so this is
     # not a breaking schema change for already-created scrapers.
     max_response_bytes: int = Field(default=20_000_000, ge=1, le=200_000_000)
+    # Phase 7 (ADR-016): optional extraction rules. Additive, so stored
+    # configurations without it stay valid. Only the SHAPE/size is checked
+    # here; the deep check (selectors, field names against the dataset's
+    # schema, dataset ownership) needs the database and lives in
+    # app/services/extraction_config_service.py.
+    extraction: dict[str, Any] | None = None
+
+    @field_validator("extraction")
+    @classmethod
+    def _bounded_extraction(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        if value is not None and len(json.dumps(value, default=str)) > MAX_EXTRACTION_JSON_CHARS:
+            raise ValueError("extraction config is too large")
+        return value
 
 
 class BrowserEngineConfig(BaseModel):
@@ -76,5 +92,15 @@ def default_configuration_for_engine(engine: str) -> dict:
         ScraperEngine.BROWSER.value: BrowserEngineConfig,
         ScraperEngine.SCRAPY.value: ScrapyEngineConfig,
     }
-    schema_cls = defaults[engine]
-    return schema_cls().model_dump(mode="json")
+    return dump_configuration(defaults[engine]())
+
+
+def dump_configuration(config: BaseModel) -> dict:
+    """The one place a validated configuration becomes a stored dict.
+
+    `extraction` is omitted when unset so existing/default configurations
+    keep exactly the shape they had before Phase 7."""
+    data = config.model_dump(mode="json")
+    if data.get("extraction") is None:
+        data.pop("extraction", None)
+    return data
