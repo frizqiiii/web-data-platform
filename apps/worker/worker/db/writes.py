@@ -20,7 +20,7 @@ caps, `derive_job_status` and the status literals.
 """
 
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -54,6 +54,9 @@ MAX_ERROR_MESSAGE_LENGTH = 500
 MAX_TRACEBACK_LENGTH = 4000  # same as app.models.dead_letter (drift-tested)
 
 _UNFINISHED = (RUN_STATUS_QUEUED, RUN_STATUS_RUNNING)
+
+# Hook run inside finish_run's transaction after a successful outcome.
+AfterSuccess = Callable[[AsyncConnection, "RunKey"], Awaitable[object]]
 
 
 class ClaimOutcome(StrEnum):
@@ -365,6 +368,7 @@ async def finish_run(
     policy: RetryPolicy,
     task_id: str | None = None,
     traceback_text: str | None = None,
+    after_success: AfterSuccess | None = None,
 ) -> FinishOutcome:
     """Record the outcome and decide what happens next, atomically (the
     caller supplies one transaction):
@@ -374,12 +378,20 @@ async def finish_run(
     * otherwise (terminal failure) -> dead letter, then finalize the job
 
     The caller schedules the retry message AFTER commit.
+
+    `after_success` (Phase 7, ADR-016) runs inside the same transaction, only
+    when THIS call moved the run RUNNING -> SUCCEEDED, and before the job is
+    finalized. If it raises, the whole transaction (including the run's
+    SUCCEEDED status) rolls back, so a run is never SUCCEEDED without the
+    output it promised.
     """
     recorded = await record_outcome(conn, run_id, result)
     if recorded is None:
         return FinishOutcome(FinishKind.ALREADY_RECORDED)
 
     if result.success:
+        if after_success is not None:
+            await after_success(conn, recorded.key)
         status = await try_finalize_job(conn, recorded.key)
         return FinishOutcome(FinishKind.SUCCEEDED, job_status=status)
 

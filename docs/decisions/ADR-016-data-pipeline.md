@@ -136,6 +136,56 @@ neither imports the other (ADR-008, ADR-011). The worker gets its own thin
 SQLAlchemy Core definitions of the new tables, guarded by drift tests, as in
 ADR-011 and ADR-015.
 
+## Worker flow (stage 4)
+
+After a successful fetch of a scraper with `configuration["extraction"]`,
+`execute_run` calls `worker.processors.extraction.prepare_extraction` (load
+the dataset scoped to the run's organization AND project, re-validate the
+rules against the dataset's CURRENT schema, run the pure pipeline in a worker
+thread). Nothing is written there. The result is either a `PreparedExtraction`
+or a FAILED result that keeps the fetch metadata and drops the body.
+
+Storage happens inside `finish_run` through an `after_success` hook, in the
+SAME transaction that moves the run RUNNING to SUCCEEDED
+(`worker.db.extraction.store_extraction`):
+
+1. `pg_advisory_xact_lock(dataset)` serializes writers of one dataset, so two
+   concurrent runs cannot both choose version N+1 for a key; the unique
+   constraint (dataset, key, version) stays as the backstop.
+2. The dataset row is locked FOR SHARE and its `schema_version` compared with
+   the one the pipeline validated against; a mismatch raises `DatasetChanged`.
+3. Latest versions are read, `plan_versions` decides created/updated/
+   unchanged, new versions, validation failures (capped) and the
+   `run_extractions` summary are inserted.
+
+If anything raises, the transaction rolls back (the run is still RUNNING and
+nothing is stored) and the run is then finished as FAILED in a fresh
+transaction: `DatasetChanged` as VALIDATION_ERROR **retryable** (a new attempt
+re-reads the dataset), any other storage error as INTERNAL_ERROR (not
+retryable, safe traceback, dead-lettered). The `after_success` hook only runs
+when this call performed the RUNNING to SUCCEEDED transition, so redelivered
+messages and sweeper-reclaimed runs can never store twice.
+
+Outcomes:
+
+| Situation | Run | Category |
+|---|---|---|
+| records stored (even if some are invalid) | SUCCEEDED | none |
+| document unusable: no records, malformed, over a cap | FAILED | PARSER_FAILURE, not retryable |
+| dataset missing/foreign, rules no longer fit the schema | FAILED | VALIDATION_ERROR, not retryable |
+| dataset changed during processing | FAILED, retry queued | VALIDATION_ERROR, retryable |
+| storing failed | FAILED | INTERNAL_ERROR, not retryable |
+
+A document whose records are ALL invalid is a SUCCEEDED run: the fetch and
+processing worked, and `run_extractions` plus `record_validation_failures`
+say exactly what was wrong. "No records found at all" is a PARSER_FAILURE,
+because that is what a changed page layout looks like and it must be loud.
+
+Known limits: the pipeline runs in a thread, which Celery's soft time limit
+cannot interrupt (the existing soft-limit path still marks the run
+retryable-failed); records and validation failures are inserted in chunks of
+500 rows inside the single transaction.
+
 ## Stages
 
 1. This ADR, tables, models, migration 0009, replay test.
@@ -151,7 +201,7 @@ ADR-011 and ADR-015.
    Known gap: changing a dataset's schema later (stage 5) does not re-validate
    scrapers that reference it; the worker re-validates at run time (stage 4).
 4. Worker processing and atomic storage with `finish_run`; data integrity
-   tests on real PostgreSQL.
+   tests on real PostgreSQL (done: stage 4, see "Worker flow" below).
 5. Dataset API (create, read, update, delete) and a read API for records,
    with RBAC, tenant scope and IDOR tests.
 6. Documentation, `PHASE_7_REPORT.md`, runbook, Docker verification.
