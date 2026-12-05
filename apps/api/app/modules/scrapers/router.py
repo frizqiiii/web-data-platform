@@ -20,7 +20,9 @@ from app.models.project import Project
 from app.models.scraper import Scraper
 from app.models.user import User
 from app.schemas.scraper import ScraperCreate, ScraperResponse, ScraperUpdate
+from app.schemas.scraper_configuration import dump_configuration
 from app.services.audit_service import record_audit_event
+from app.services.extraction_config_service import ExtractionConfigInvalid, validate_extraction
 from app.services.scraper_service import (
     InvalidStatusTransition,
     SlugAlreadyTaken,
@@ -34,6 +36,16 @@ from app.services.scraper_service import (
 project_scrapers_router = APIRouter(prefix="/projects/{project_id}/scrapers", tags=["scrapers"])
 router = APIRouter(prefix="/scrapers", tags=["scrapers"])
 logger = get_logger()
+
+
+async def _check_extraction(
+    db: AsyncSession, *, project_id: uuid.UUID, configuration: dict
+) -> None:
+    """Deep-validate extraction rules; 422 with [{path, code}] (never values)."""
+    try:
+        await validate_extraction(db, project_id=project_id, configuration=configuration)
+    except ExtractionConfigInvalid as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, exc.as_detail()) from exc
 
 
 def _to_response(scraper: Scraper) -> ScraperResponse:
@@ -73,8 +85,10 @@ async def create_scraper_endpoint(
     db: AsyncSession = Depends(get_db),
 ) -> ScraperResponse:
     configuration_dict = (
-        payload.configuration.model_dump(mode="json") if payload.configuration else None
+        dump_configuration(payload.configuration) if payload.configuration else None
     )
+    if configuration_dict is not None:
+        await _check_extraction(db, project_id=project.id, configuration=configuration_dict)
     try:
         scraper = await create_scraper(
             db,
@@ -133,7 +147,9 @@ async def update_scraper(
     audit_action = "SCRAPER_UPDATED"
 
     if payload.configuration is not None:
-        apply_configuration_update(scraper, payload.configuration.model_dump(mode="json"))
+        new_configuration = dump_configuration(payload.configuration)
+        await _check_extraction(db, project_id=scraper.project_id, configuration=new_configuration)
+        apply_configuration_update(scraper, new_configuration)
         audit_action = "SCRAPER_CONFIGURATION_CHANGED"
 
     if payload.status is not None:

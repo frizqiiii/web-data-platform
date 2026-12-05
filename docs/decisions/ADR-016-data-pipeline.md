@@ -142,7 +142,14 @@ ADR-011 and ADR-015.
 2. `packages/pipeline`: parsers, validation, normalization, keys, hashes and
    version planning (done: stage 2).
 3. Engine returns the body when extraction is configured; extraction config
-   schema and validation in the API.
+   schema and validation in the API (done: stage 3). The retained body is
+   capped at 5 MB (`EXTRACTION_MAX_BODY_BYTES`, drift-tested against the
+   parser cap); a larger 2xx response fails the run as RESPONSE_TOO_LARGE.
+   Only 2xx bodies are retained, and `ExecutionResult.body` is excluded from
+   repr/equality so it cannot reach a log line. Write-time validation is
+   project-scoped: a scraper can only reference a dataset of its own project.
+   Known gap: changing a dataset's schema later (stage 5) does not re-validate
+   scrapers that reference it; the worker re-validates at run time (stage 4).
 4. Worker processing and atomic storage with `finish_run`; data integrity
    tests on real PostgreSQL.
 5. Dataset API (create, read, update, delete) and a read API for records,

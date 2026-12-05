@@ -17,7 +17,7 @@ from packages.pipeline.errors import (
     ParseError,
 )
 from packages.pipeline.extraction import ExtractionConfig, FieldRule
-from packages.pipeline.parse import Limits, parse_document
+from packages.pipeline.parse import Limits, encoding_from_content_type, parse_document
 
 DS = uuid.uuid4()
 
@@ -196,3 +196,35 @@ def test_json_deep_nesting_is_parse_error() -> None:
 def test_json_big_integers_are_preserved_as_python_ints() -> None:
     out: list[dict[str, Any]] = parse_document(b'{"n": 12345678901234567890}', json_cfg(n=("n",)))
     assert out[0]["n"] == 12345678901234567890
+
+
+@pytest.mark.parametrize(
+    ("header", "want"),
+    [
+        (None, "utf-8"),
+        ("", "utf-8"),
+        ("text/html", "utf-8"),
+        ("text/html; charset=UTF-8", "utf-8"),
+        ('text/html; charset="ISO-8859-1"', "iso8859-1"),
+        ("text/html;charset=windows-1252", "cp1252"),
+        ("text/html; charset=no-such-charset", "utf-8"),
+        ("text/html; charset=" + "x" * 100, "utf-8"),
+    ],
+)
+def test_encoding_from_content_type(header: str | None, want: str) -> None:
+    assert encoding_from_content_type(header) == want
+
+
+def test_latin1_page_decodes_with_declared_charset() -> None:
+    cfg = ExtractionConfig(DS, "html", {"v": FieldRule("")}, record_selector="p")
+    enc = encoding_from_content_type("text/html; charset=iso-8859-1")
+    assert parse_document(b"<p>caf\xe9</p>", cfg, encoding=enc) == [{"v": "caf\u00e9"}]
+
+
+def test_xml_declaration_pages_do_not_emit_warnings() -> None:
+    import warnings
+
+    cfg = ExtractionConfig(DS, "html", {"v": FieldRule("")}, record_selector="p")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        parse_document(b'<?xml version="1.0"?><p>x</p>', cfg)
