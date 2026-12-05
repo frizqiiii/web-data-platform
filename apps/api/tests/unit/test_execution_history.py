@@ -14,8 +14,12 @@ from typing import Any, cast
 
 import pytest
 import sqlalchemy as sa
+from app.models.dataset import Dataset
 from app.models.dead_letter import DeadLetter
+from app.models.extracted_record import ExtractedRecord
 from app.models.job import JOB_STATUS_TRANSITIONS, Job, JobStatus
+from app.models.record_validation_failure import RecordValidationFailure
+from app.models.run_extraction import RunExtraction
 from app.models.schedule import Schedule
 from app.models.scrape_run import (
     MAX_ERROR_MESSAGE_LENGTH,
@@ -48,6 +52,7 @@ MIGRATION_PATHS = (
     REPO_ROOT / "migrations" / "versions" / "0006_phase5c_retry_dlq.py",
     REPO_ROOT / "migrations" / "versions" / "0007_phase6_schedules.py",
     REPO_ROOT / "migrations" / "versions" / "0008_phase6_job_schedule_lineage.py",
+    REPO_ROOT / "migrations" / "versions" / "0009_phase7_data_pipeline.py",
 )
 
 
@@ -164,9 +169,13 @@ def _recorded_upgrade() -> _OpRecorder:
         ("scrape_runs", ScrapeRun),
         ("dead_letters", DeadLetter),
         ("schedules", Schedule),
+        ("datasets", Dataset),
+        ("extracted_records", ExtractedRecord),
+        ("record_validation_failures", RecordValidationFailure),
+        ("run_extractions", RunExtraction),
     ],
 )
-def test_migrations_through_0008_match_models(table_name: str, model: Any) -> None:
+def test_migrations_through_0009_match_models(table_name: str, model: Any) -> None:
     recorder = _recorded_upgrade()
     table = model.__table__
 
@@ -216,7 +225,9 @@ def test_migration_chain_and_downgrade_defined() -> None:
     assert (m7.revision, m7.down_revision) == ("0007", "0006")
     m8 = _load_migration(MIGRATION_PATHS[4])
     assert (m8.revision, m8.down_revision) == ("0008", "0007")
-    assert all(callable(m.downgrade) for m in (m4, m5, m6, m7, m8))
+    m9 = _load_migration(MIGRATION_PATHS[5])
+    assert (m9.revision, m9.down_revision) == ("0009", "0008")
+    assert all(callable(m.downgrade) for m in (m4, m5, m6, m7, m8, m9))
 
 
 # --- state machines ---------------------------------------------------------
