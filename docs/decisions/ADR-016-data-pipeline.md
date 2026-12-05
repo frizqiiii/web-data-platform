@@ -1,0 +1,141 @@
+# ADR-016: Data pipeline (extraction, validation, normalization, deduplication, versioning)
+
+Status: accepted (Phase 7). Decisions D1 to D4 were approved by the
+maintainer on 2026-12-05; the defaults below were stated alongside them.
+
+## Context
+
+Phase 7 turns a fetched document into stored, typed, de-duplicated
+records: RAW, PARSED, VALIDATED, NORMALIZED, DEDUPLICATED, STORED
+(Master Prompt Sections 19 to 23). Starting state, found by audit:
+
+* The HTTP engine streams the response body only to count bytes
+  (`_drain_with_limit`) and discards it; `ExecutionResult` carries no
+  content. There is no RAW to process yet.
+* No `datasets`, `extracted_records` or `raw_documents` tables, and no
+  extraction rules in `Scraper.configuration`.
+* Object storage and raw document storage belong to Phase 8, and the MinIO
+  upstream images are withdrawn (backend decision deferred to Phase 8).
+
+## Decisions
+
+**D1. RAW stays in memory in Phase 7.** The HTTP engine returns the body in
+`ExecutionResult` only when the scraper has extraction configured (otherwise
+it still drains and discards). The pipeline runs inside the same worker task
+that fetched it. Only the SHA-256 and length of the raw document are
+recorded (`run_extractions.source_content_hash/length`, copied onto each
+record). Phase 8 adds `raw_documents` and object storage and attaches them
+through `source_content_hash`. The body field is excluded from `repr`, logs
+and persistence. *Rejected:* raw bytes in PostgreSQL now (pulls Phase 8 scope
+here and bloats the database).
+
+**D2. Records are immutable versions.** For one (dataset, record key):
+first sight is version 1; identical content to the latest version is a no-op
+("unchanged"); different content is a new row, version + 1. Current is the
+highest version per key. Unique (dataset, key, version) is the integrity
+backstop for concurrent writers; there is deliberately no unique on
+content hash (A to B to A must be three versions). Satisfies Section 22
+(no duplicates from repeated runs, retries are safe) and Section 23
+(history and lineage per version). *Rejected:* one overwritten row (loses
+history).
+
+**D3. Dataset schemas are a small typed field specification**, not JSON
+Schema: fields with `type` (string, integer, number, boolean, date,
+datetime, url), `required`, `max_length`, `enum`, plus `key_fields`. No
+regular expressions and no `$ref`, so untrusted definitions cannot cause
+ReDoS or reference tricks; no new dependency; normalization is defined per
+type. *Rejected:* full JSON Schema.
+
+**D4. HTML is parsed with beautifulsoup4 + the stdlib `html.parser`**
+(CSS selectors through soupsieve). Pure Python, identical on Python 3.12
+(CI, Docker) and 3.14 (local), no XML external-entity surface. JSON uses a
+small own path syntax (no dependency). Slower than lxml or selectolax, so a
+parse-size cap applies. *Rejected:* lxml or selectolax (C extensions,
+uncertain 3.14 wheels, larger attack surface).
+
+## Defaults stated with the decisions
+
+* Extraction rules live in `Scraper.configuration["extraction"]` (HTTP
+  engine only), an additive field under ADR-005: dataset reference, parser
+  (`html` or `json`), record selector, field rules. The dataset reference is
+  checked at write time (same project, same organization) and again by the
+  worker at run time.
+* Limits, all configurable with safe defaults: `max_parse_bytes` 5 MB,
+  `max_records_per_run`, maximum nesting depth and string length per field.
+  Rules never contain regular expressions.
+* ENRICHED (Section 19) is **not implemented**: there is no enrichment source,
+  and a pass-through stage would be fake completeness. Recorded as a known
+  gap, not silently dropped.
+* Atomicity: records, validation failures and the `run_extractions` summary
+  are written in the SAME transaction that finishes the run (ADR-013). A run
+  is SUCCEEDED with output if and only if that data exists. A processing
+  failure fails the run with category `PARSER_FAILURE` (non-retryable) and
+  stores nothing.
+* Validation failures are tracked in `record_validation_failures` as field
+  paths and stable error codes only, never values. At most 100 rows per run;
+  exact counts are always in `run_extractions`, with `failures_truncated`.
+* Canonical hashing: SHA-256 of canonical JSON (sorted keys, UTF-8, no
+  whitespace, decimals as strings). `record_key` is built from the dataset's
+  `key_fields`; without key fields it equals the content hash, so only exact
+  duplicates are suppressed and no versions arise.
+* Duplicate keys inside one batch: the first occurrence wins, the rest are
+  counted as `records_duplicate`; a repeat with different content is
+  additionally reported as a validation failure (`DUPLICATE_KEY_CONFLICT`).
+* Normalization is deterministic and pure: Unicode NFC, whitespace
+  collapsing, ISO 8601 UTC dates, canonical URLs (resolved against the final
+  URL), canonical decimal strings with an explicit decimal separator option.
+
+## Data model (migration 0009)
+
+| Table | Purpose |
+|---|---|
+| `datasets` | typed target; `schema_definition`, `schema_version` (bumped on change) |
+| `extracted_records` | immutable versions with lineage columns |
+| `record_validation_failures` | invalid records, paths and codes only |
+| `run_extractions` | one summary row per run |
+
+`run_extractions` counters partition the batch, enforced by a CHECK:
+`found = invalid + duplicate + unchanged + created + updated`.
+
+Lineage (Section 23), per record: `extracted_at`, `scraper_version`,
+`scrape_run_id` (the prompt's "target run"), `target_id`, `schema_version`,
+`source_content_hash`. Pointers to runs, scrapers and targets are SET NULL on
+delete so records outlive them; the snapshot columns keep the facts.
+
+Deviations from the master prompt data-model sketch: `extracted_records` has
+no `updated_at` (rows are immutable), `scrape_run_id` replaces
+`target_run_id`, and the link to a `raw_documents` row is deferred to
+Phase 8.
+
+## Boundaries
+
+Pure pipeline code lives in `packages/pipeline/` (parse, validate,
+normalize, key and hash). The API uses it to validate dataset schemas and
+extraction rules at write time, the worker uses it to process documents, and
+neither imports the other (ADR-008, ADR-011). The worker gets its own thin
+SQLAlchemy Core definitions of the new tables, guarded by drift tests, as in
+ADR-011 and ADR-015.
+
+## Stages
+
+1. This ADR, tables, models, migration 0009, replay test.
+2. `packages/pipeline`: parsers, validation, normalization, keys and hashes.
+3. Engine returns the body when extraction is configured; extraction config
+   schema and validation in the API.
+4. Worker processing and atomic storage with `finish_run`; data integrity
+   tests on real PostgreSQL.
+5. Dataset API (create, read, update, delete) and a read API for records,
+   with RBAC, tenant scope and IDOR tests.
+6. Documentation, `PHASE_7_REPORT.md`, runbook, Docker verification.
+
+## Consequences
+
+* Raw documents are not retained until Phase 8; a failed or surprising parse
+  cannot be replayed from storage in Phase 7.
+* Every version is kept, so storage grows with churn. Retention belongs to
+  Phase 8.
+* The "current record" query is a per-key maximum over versions; an
+  `is_current` flag may be added if profiling shows a need.
+* Schema evolution is explicit: changing `schema_definition` bumps
+  `schema_version`; existing records keep the version they were validated
+  against.
