@@ -14,10 +14,16 @@ Flow for one message:
             classified results; an unexpected exception is recorded as
             INTERNAL_ERROR (never retryable) with only the exception
             TYPE in the message, not its text.
-4. FINISH   `finish_run` in ONE transaction: record the outcome, then
-            either insert a QUEUED retry run (retryable, attempts left),
-            or insert a dead letter (terminal failure) and finalize the
-            job when nothing is in flight.
+3b. EXTRACT (Phase 7, ADR-016) if the scraper has extraction rules and the
+            fetch succeeded: run the pure pipeline over the in-memory body
+            (`worker.processors.extraction`). A document that cannot be
+            processed fails the run (PARSER_FAILURE, non-retryable).
+4. FINISH   `finish_run` in ONE transaction: record the outcome, store the
+            extracted records / validation failures / run summary (so a
+            run is SUCCEEDED only together with its output), then either
+            insert a QUEUED retry run (retryable, attempts left), or insert
+            a dead letter (terminal failure) and finalize the job when
+            nothing is in flight.
 5. SCHEDULE after commit, a retry message is sent with a `countdown`
             (full-jitter backoff). If sending fails the retry run stays
             QUEUED and the sweeper republishes it.
@@ -28,9 +34,11 @@ A worker killed between steps 1 and 4 leaves a RUNNING row; the sweeper
 """
 
 import asyncio
+import functools
 import traceback as traceback_module
 import uuid
 from collections.abc import Callable
+from dataclasses import replace
 from enum import StrEnum
 from typing import Protocol
 
@@ -57,6 +65,12 @@ from worker.db.context_builder import (
     build_execution_context,
 )
 from worker.db.engine import worker_engine
+from worker.db.extraction import (
+    DatasetChanged,
+    ExtractionStoreFailed,
+    PreparedExtraction,
+    store_extraction,
+)
 from worker.db.writes import (
     ClaimOutcome,
     FinishKind,
@@ -68,6 +82,7 @@ from worker.db.writes import (
 from worker.engines.base import EngineAdapter
 from worker.engines.resolver import EngineResolver, UnknownEngineError
 from worker.main import app
+from worker.processors.extraction import prepare_extraction, wants_extraction
 
 log = structlog.get_logger("worker.tasks.scrape")
 
@@ -123,11 +138,28 @@ async def finish_and_schedule(
     schedule: Scheduler,
     task_id: str | None = None,
     traceback_text: str | None = None,
+    extraction: PreparedExtraction | None = None,
 ) -> FinishOutcome:
-    async with engine.begin() as conn:
-        outcome = await finish_run(
-            conn, run_id, result, policy=policy, task_id=task_id, traceback_text=traceback_text
-        )
+    hook = None if extraction is None else functools.partial(store_extraction, prepared=extraction)
+    try:
+        async with engine.begin() as conn:
+            outcome = await finish_run(
+                conn,
+                run_id,
+                result,
+                policy=policy,
+                task_id=task_id,
+                traceback_text=traceback_text,
+                after_success=hook,
+            )
+    except SoftTimeLimitExceeded:
+        raise
+    except Exception as exc:
+        if extraction is None:
+            raise
+        # Rolled back: the run is still RUNNING and nothing was stored.
+        # The caller records a failure for it in a fresh transaction.
+        raise ExtractionStoreFailed(exc) from exc
     if outcome.kind is FinishKind.FAILED_INCONSISTENT:
         log.error("scrape_run_inconsistent_ownership", run_id=str(run_id))
     # Committed. Only now may a message reference the new row.
@@ -155,6 +187,31 @@ def _context_failure(exc: ContextBuildError) -> tuple[ErrorCategory, str]:
     if isinstance(exc, ScraperNotActive):
         return ErrorCategory.VALIDATION_ERROR, "scraper was not active at execution time"
     return ErrorCategory.INTERNAL_ERROR, "could not build execution context"
+
+
+def _store_failure(cause: BaseException) -> tuple[ExecutionResult, str | None]:
+    """The FAILED result for a run whose output could not be stored."""
+    if isinstance(cause, DatasetChanged):
+        # The dataset was edited or removed while we processed: a fresh
+        # attempt re-reads it, so this one is worth retrying.
+        return (
+            failure_result(
+                engine="HTTP",
+                category=ErrorCategory.VALIDATION_ERROR,
+                message="dataset changed while the document was being processed",
+                retryable=True,
+            ),
+            None,
+        )
+    return (
+        failure_result(
+            engine="HTTP",
+            category=ErrorCategory.INTERNAL_ERROR,
+            message=f"could not store extracted records: {type(cause).__name__}",
+            retryable=False,
+        ),
+        safe_traceback(cause),
+    )
 
 
 def _disposition(outcome: FinishOutcome, result: ExecutionResult) -> RunDisposition:
@@ -187,11 +244,19 @@ async def execute_run(
 
         engine_name = "HTTP"  # replaced as soon as the context is known
         trace: str | None = None
+        extraction: PreparedExtraction | None = None
         try:
             async with engine.connect() as conn:
                 context = await build_execution_context(conn, run_id)
             engine_name = context.engine
             result = await resolver.resolve(context.engine).execute(context)
+            if result.success and wants_extraction(context):
+                prepared_or_failure = await prepare_extraction(engine, context, result)
+                if isinstance(prepared_or_failure, PreparedExtraction):
+                    extraction = prepared_or_failure
+                else:
+                    result = prepared_or_failure
+            result = replace(result, body=None)  # the body is not needed past this point
         except RunNotFound:  # pragma: no cover - claim just succeeded; FK guarantees the row
             log.error("scrape_run_vanished", run_id=str(run_id))
             return RunDisposition.NOT_FOUND
@@ -224,15 +289,33 @@ async def execute_run(
                 retryable=False,
             )
 
-        finished = await finish_and_schedule(
-            engine,
-            run_id,
-            result,
-            policy=active_policy,
-            schedule=active_schedule,
-            task_id=task_id,
-            traceback_text=trace,
-        )
+        try:
+            finished = await finish_and_schedule(
+                engine,
+                run_id,
+                result,
+                policy=active_policy,
+                schedule=active_schedule,
+                task_id=task_id,
+                traceback_text=trace,
+                extraction=extraction,
+            )
+        except ExtractionStoreFailed as store_exc:
+            log.error(
+                "scrape_extraction_store_failed",
+                run_id=str(run_id),
+                error_type=type(store_exc.cause).__name__,
+            )
+            result, trace = _store_failure(store_exc.cause)
+            finished = await finish_and_schedule(
+                engine,
+                run_id,
+                result,
+                policy=active_policy,
+                schedule=active_schedule,
+                task_id=task_id,
+                traceback_text=trace,
+            )
         log.info(
             "scrape_run_finished",
             run_id=str(run_id),

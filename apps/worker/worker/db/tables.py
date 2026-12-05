@@ -7,6 +7,10 @@ if a declared column's name, type class, length or nullability stops
 matching the API model, so a migration that changes one side cannot
 silently leave the other behind.
 
+Phase 7 (ADR-016) adds `datasets` (read) and `extracted_records`,
+`record_validation_failures`, `run_extractions` (insert-only, written in
+the same transaction as `finish_run`).
+
 Phase 5a read `scrape_runs`, `jobs`, `scrapers`, `projects` and
 `targets` to build an `ExecutionContext`. Phase 5b adds the columns the
 worker WRITES (status, timestamps and the classified outcome on
@@ -133,4 +137,67 @@ dead_letters = Table(
     Column("first_failed_at", DateTime(timezone=True), nullable=True),
     Column("last_failed_at", DateTime(timezone=True), nullable=False),
     Column("traceback", Text(), nullable=True),
+)
+
+
+# Phase 7 (ADR-016). The worker READS datasets (never writes them).
+datasets = Table(
+    "datasets",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True),
+    Column("organization_id", UUID(as_uuid=True), nullable=False),
+    Column("project_id", UUID(as_uuid=True), ForeignKey("projects.id"), nullable=False),
+    Column("schema_definition", JSONB, nullable=False),
+    Column("schema_version", Integer, nullable=False),
+)
+
+# Immutable record versions: the worker only INSERTs (never updates/deletes).
+extracted_records = Table(
+    "extracted_records",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True),
+    Column("organization_id", UUID(as_uuid=True), nullable=False),
+    Column("dataset_id", UUID(as_uuid=True), ForeignKey("datasets.id"), nullable=False),
+    Column("record_key", String(512), nullable=False),
+    Column("version", Integer, nullable=False),
+    Column("data", JSONB, nullable=False),
+    Column("content_hash", String(64), nullable=False),
+    Column("schema_version", Integer, nullable=False),
+    Column("scraper_version", Integer, nullable=False),
+    Column("scrape_run_id", UUID(as_uuid=True), ForeignKey("scrape_runs.id"), nullable=True),
+    Column("scraper_id", UUID(as_uuid=True), ForeignKey("scrapers.id"), nullable=True),
+    Column("target_id", UUID(as_uuid=True), ForeignKey("targets.id"), nullable=True),
+    Column("source_url", String(2048), nullable=True),
+    Column("source_content_hash", String(64), nullable=True),
+    Column("extracted_at", DateTime(timezone=True), nullable=False),
+)
+
+record_validation_failures = Table(
+    "record_validation_failures",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True),
+    Column("organization_id", UUID(as_uuid=True), nullable=False),
+    Column("dataset_id", UUID(as_uuid=True), ForeignKey("datasets.id"), nullable=False),
+    Column("scrape_run_id", UUID(as_uuid=True), ForeignKey("scrape_runs.id"), nullable=False),
+    Column("schema_version", Integer, nullable=False),
+    Column("record_index", Integer, nullable=False),
+    Column("errors", JSONB, nullable=False),
+)
+
+run_extractions = Table(
+    "run_extractions",
+    metadata,
+    Column("scrape_run_id", UUID(as_uuid=True), ForeignKey("scrape_runs.id"), primary_key=True),
+    Column("organization_id", UUID(as_uuid=True), nullable=False),
+    Column("dataset_id", UUID(as_uuid=True), ForeignKey("datasets.id"), nullable=False),
+    Column("schema_version", Integer, nullable=False),
+    Column("records_found", Integer, nullable=False),
+    Column("records_invalid", Integer, nullable=False),
+    Column("records_duplicate", Integer, nullable=False),
+    Column("records_unchanged", Integer, nullable=False),
+    Column("records_created", Integer, nullable=False),
+    Column("records_updated", Integer, nullable=False),
+    Column("failures_truncated", Boolean, nullable=False),
+    Column("source_content_hash", String(64), nullable=False),
+    Column("source_content_length", BigInteger, nullable=False),
 )

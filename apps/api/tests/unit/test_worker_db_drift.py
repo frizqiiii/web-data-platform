@@ -9,8 +9,15 @@ a duplicated literal drifts.
 """
 
 import pytest
+from app.models.dataset import Dataset
+from app.models.extracted_record import MAX_RECORD_KEY_LENGTH, ExtractedRecord
 from app.models.job import Job
 from app.models.project import Project
+from app.models.record_validation_failure import (
+    MAX_FAILURES_PER_RUN,
+    RecordValidationFailure,
+)
+from app.models.run_extraction import RunExtraction
 from app.models.scrape_run import ScrapeRun
 from app.models.scraper import Scraper, ScraperStatus
 from app.models.target import Target
@@ -23,12 +30,19 @@ from sqlalchemy import Table
 from worker.db import tables as worker_tables
 from worker.db.context_builder import DEFAULT_TIMEOUT_SECONDS
 
+from packages.pipeline import keys as pipeline_keys
+from packages.pipeline import process as pipeline_process
+
 _PAIRS = [
     (worker_tables.projects, Project),
     (worker_tables.scrapers, Scraper),
     (worker_tables.targets, Target),
     (worker_tables.jobs, Job),
     (worker_tables.scrape_runs, ScrapeRun),
+    (worker_tables.datasets, Dataset),
+    (worker_tables.extracted_records, ExtractedRecord),
+    (worker_tables.record_validation_failures, RecordValidationFailure),
+    (worker_tables.run_extractions, RunExtraction),
 ]
 
 
@@ -67,3 +81,26 @@ def test_default_timeouts_match_api_config_schemas() -> None:
     }
     worker_defaults = dict(DEFAULT_TIMEOUT_SECONDS)
     assert worker_defaults == api_defaults
+
+
+def test_pipeline_limits_match_the_api_models() -> None:
+    # packages/pipeline cannot import app.models; these literals mirror the
+    # column length / cap the database and API enforce.
+    assert pipeline_keys.MAX_RECORD_KEY_LENGTH == MAX_RECORD_KEY_LENGTH
+    assert pipeline_process.MAX_FAILURES_PER_RUN == MAX_FAILURES_PER_RUN
+
+
+def test_worker_never_writes_datasets_and_record_tables_are_insert_only() -> None:
+    import inspect
+
+    from worker.db import extraction
+
+    source = inspect.getsource(extraction)
+    for table in (
+        "datasets",
+        "extracted_records",
+        "record_validation_failures",
+        "run_extractions",
+    ):
+        assert f"update({table}" not in source, table
+        assert f"delete({table}" not in source, table
