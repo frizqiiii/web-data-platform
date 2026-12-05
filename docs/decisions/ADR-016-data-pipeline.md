@@ -78,12 +78,32 @@ uncertain 3.14 wheels, larger attack surface).
   whitespace, decimals as strings). `record_key` is built from the dataset's
   `key_fields`; without key fields it equals the content hash, so only exact
   duplicates are suppressed and no versions arise.
-* Duplicate keys inside one batch: the first occurrence wins, the rest are
-  counted as `records_duplicate`; a repeat with different content is
-  additionally reported as a validation failure (`DUPLICATE_KEY_CONFLICT`).
+* Duplicate keys inside one batch: the first occurrence wins. An identical
+  repeat counts as `records_duplicate`; a repeat with different content is
+  an invalid record (`duplicate_key_conflict`) so every record falls into
+  exactly one counter.
 * Normalization is deterministic and pure: Unicode NFC, whitespace
-  collapsing, ISO 8601 UTC dates, canonical URLs (resolved against the final
-  URL), canonical decimal strings with an explicit decimal separator option.
+  collapsing, ASCII digits only, ISO 8601 dates normalized to UTC (naive
+  values are taken as UTC; no timezone database is used), canonical URLs
+  (resolved against the final URL, http/https only, credentials rejected),
+  and `number` fields stored as canonical decimal strings so no precision is
+  lost. A per-field `decimal_separator` handles "1.234,50". Currency
+  symbols are deliberately NOT guessed at: isolate the number with the
+  selector.
+
+## Hostile-input limits (stage 2)
+
+Scraped pages are untrusted. `Limits` bounds: document size (5 MB),
+records per document (1000), characters read per field (10 000), and a
+wall-clock budget for the extraction loop (`max_extract_seconds`, 10 s;
+nested records re-scanned per field are otherwise O(n^2)). Field text is
+read lazily and stops at the cap. JSON depth overflow and malformed input
+are `ParseError`s, never crashes.
+
+Known residual: building the parse tree for an extreme nesting bomb at the
+size cap takes several seconds on a laptop (measured 9 s for ~5 MB of
+nested tags). The tree build cannot be interrupted from pure Python, so the
+worker (stage 4) must run processing under the task time limit.
 
 ## Data model (migration 0009)
 
@@ -119,7 +139,8 @@ ADR-011 and ADR-015.
 ## Stages
 
 1. This ADR, tables, models, migration 0009, replay test.
-2. `packages/pipeline`: parsers, validation, normalization, keys and hashes.
+2. `packages/pipeline`: parsers, validation, normalization, keys, hashes and
+   version planning (done: stage 2).
 3. Engine returns the body when extraction is configured; extraction config
    schema and validation in the API.
 4. Worker processing and atomic storage with `finish_run`; data integrity
