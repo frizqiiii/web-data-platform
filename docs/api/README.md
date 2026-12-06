@@ -36,3 +36,16 @@ dataset must belong to the scraper's own project. Invalid rules return **422**
 with `detail: [{"path": "$.extraction.fields.x", "code": "unknown_field"}, ...]`
 (paths and codes only, never submitted values). A dataset that is missing and
 one that belongs to someone else both answer `dataset_not_found`.
+
+## Datasets and extracted data (Phase 7, ADR-016)
+
+- `POST/GET /api/v1/projects/{id}/datasets` (create: MANAGER; list: VIEWER, `limit`/`offset`)
+- `GET/PATCH/DELETE /api/v1/datasets/{id}` (PATCH/DELETE: MANAGER)
+- `GET /api/v1/datasets/{id}/records?key=&all_versions=&limit=&offset=`
+- `GET /api/v1/runs/{id}/extraction`, `GET /api/v1/runs/{id}/validation-failures`
+
+Create body: `{"name", "slug", "description", "schema_definition": {"fields": {...}, "key_fields": [...]}}`.
+An invalid definition is **422** with `[{path, code}]`. Conflicts are **409**: slug taken,
+project dataset limit (100), `key_fields` change once records exist, a schema change that
+would invalidate a scraper's extraction rules (`detail.scraper_ids`), and deleting a dataset
+that has records or is referenced by a scraper. Records are read-only over the API.

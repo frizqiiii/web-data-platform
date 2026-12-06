@@ -19,7 +19,7 @@ was actually run; anything else is marked `UNVERIFIED` or `NOT IMPLEMENTED`.
 | 4 / 4.5 | Execution history (`jobs`, `scrape_runs`), persistence service | Implemented; verified locally, see `PHASE_4_REPORT.md` |
 | 5a-5d | Queue dispatch + idempotency, worker DB access, retry/backoff/DLQ, execution endpoints | Implemented; 339 tests pass locally. **CI for 5d: UNVERIFIED until its PR run is green** |
 | 6 | Scheduler: cron, timezone/DST, SKIP LOCKED claim, multi-instance safe dispatch, loop process | **PASS** against the acceptance criterion: 468 tests pass locally, scheduler container verified in Docker, see `PHASE_6_REPORT.md`. UNVERIFIED: multi-container run, a real sweeper trigger, CI on `main` after stage 5 |
-| 7 | Data pipeline (ADR-016): schema, parse, validate, normalize, dedupe, versioned storage | **PARTIAL** (stage 4 of 6: pipeline, engine body retention, extraction config validation, worker extraction with atomic versioned storage; dataset API pending) |
+| 7 | Data pipeline (ADR-016): schema, parse, validate, normalize, dedupe, versioned storage | **PARTIAL** (stage 5 of 6: pipeline, engine body retention, extraction config validation, worker extraction with atomic versioned storage, dataset CRUD and read API for records; docs/report pending) |
 | 8-18 | Storage, dashboard, analytics, notifications, observability, hardening, k8s/Helm/Terraform, ... | **NOT IMPLEMENTED** |
 
 The project is **not production ready** (`PRODUCTION READINESS: NOT READY`

@@ -107,6 +107,7 @@ extend-immutable-calls = [
     "app.api.deps.require_scraper_role",
     "app.api.deps.require_target_role",
     "app.api.deps.require_schedule_role",
+    "app.api.deps.require_dataset_role",
 ]
 
 [tool.mypy]
