@@ -1,7 +1,7 @@
 # Operations Runbooks
 
 Only components that exist and were verified have a runbook. Present:
-**Scheduler** (below). Not written yet: job system / worker runbook,
+**Scheduler** and **Data pipeline** (below). Not written yet: job system / worker runbook,
 backup and restore, disaster recovery, Kubernetes (Phases 13 to 16 and 65).
 Procedures that do not exist yet are deliberately not written (Master Prompt
 Section 1.5).
@@ -101,3 +101,72 @@ Sweeper trigger check (needs more than `SWEEPER_INTERVAL_SECONDS` of uptime):
 | A schedule never fires | `enabled`, `next_run_at` (NULL means paused or invalid), the scraper is ACTIVE, the scraper has enabled targets |
 | Jobs stay QUEUED | worker down or broker unreachable; the sweeper republishes them once a worker and a scheduler run |
 | `schedule_invalid` | fix the cron or timezone with `PATCH /schedules/{id}`; on an enabled schedule this recomputes `next_run_at` |
+
+## Data pipeline
+
+Design and guarantees: `docs/decisions/ADR-016-data-pipeline.md`.
+Status and evidence: `PHASE_7_REPORT.md`.
+
+### How extraction runs
+
+1. Create a dataset (`POST /projects/{id}/datasets`) with a typed field spec
+   and `key_fields` (key fields must be `required`).
+2. Give an HTTP scraper `configuration.extraction` that points at the dataset
+   (`dataset_id`, `parser`, selectors or paths). It is validated when saved.
+3. Run the scraper. The worker fetches, extracts, validates and stores in the
+   same transaction that marks the run SUCCEEDED. Nothing is stored when the
+   run fails.
+4. Read results: `GET /datasets/{id}/records`, `GET /runs/{id}/extraction`,
+   `GET /runs/{id}/validation-failures`.
+
+A run whose records are all invalid is still SUCCEEDED: look at
+`records_invalid` in the run's extraction summary.
+
+### Run outcomes
+
+| Outcome | Meaning | Retried? |
+|---|---|---|
+| `PARSER_FAILURE` | unparseable document, no records, or extraction timeout | no |
+| `VALIDATION_ERROR` (dataset or rules) | dataset missing/foreign, or rules no longer match the schema | no |
+| `VALIDATION_ERROR` (dataset changed) | the dataset schema changed while processing | yes |
+| `RESPONSE_TOO_LARGE` | body over 5 MB with extraction configured | no |
+| `INTERNAL_ERROR` | storage failure; the transaction rolled back, run is dead-lettered | no |
+
+### Integrity checks (expect zero rows)
+
+```sql
+-- versions are contiguous per key (1..n)
+SELECT dataset_id, record_key, count(*), max(version)
+FROM extracted_records GROUP BY 1, 2 HAVING max(version) <> count(*);
+
+-- counters balance (also enforced by a CHECK)
+SELECT scrape_run_id FROM run_extractions
+WHERE records_found <> records_invalid + records_duplicate
+  + records_unchanged + records_created + records_updated;
+
+-- extraction summary without a succeeded run
+SELECT e.scrape_run_id FROM run_extractions e
+JOIN scrape_runs r ON r.id = e.scrape_run_id WHERE r.status <> 'SUCCEEDED';
+```
+
+### Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| Run SUCCEEDED but no records | `GET /runs/{id}/extraction`: `records_invalid` and the failure paths and codes |
+| `PATCH /datasets/{id}` returns 409 | `key_fields` locked once records exist, or `detail.scraper_ids` lists scrapers whose rules the new schema breaks |
+| Cannot delete a dataset | it has records or a scraper still references it (`detail`) |
+| `failures_truncated` is true | only the first 100 failures are stored; counters stay exact |
+| Same content not re-stored | by design: unchanged content creates no new version |
+
+### Manual Docker check (not part of the verified evidence)
+
+```bash
+docker compose up -d --build api worker postgres redis
+# create a dataset and an HTTP scraper with extraction rules through the API,
+# point a target at a page you control, execute the scraper, then:
+curl -s -b cookies.txt localhost:8000/api/v1/runs/<run_id>/extraction
+curl -s -b cookies.txt "localhost:8000/api/v1/datasets/<dataset_id>/records?all_versions=true"
+```
+Run it twice: the second run should report `records_unchanged` and add no
+version. Targets must pass SSRF validation (public addresses only).

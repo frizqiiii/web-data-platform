@@ -205,7 +205,9 @@ retryable-failed); records and validation failures are inserted in chunks of
 5. Dataset API (create, read, update, delete) and a read API for records,
    with RBAC, tenant scope and IDOR tests (done: stage 5, see "Dataset API"
    below).
-6. Documentation, `PHASE_7_REPORT.md`, runbook, Docker verification.
+6. Documentation, `PHASE_7_REPORT.md`, runbook (done: stage 6). The Docker
+   run with a real worker was not performed; the runbook has the manual
+   check and the report lists it as UNVERIFIED.
 
 ## Dataset API (stage 5)
 
