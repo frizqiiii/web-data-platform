@@ -134,7 +134,7 @@ async def execute_scraper(
             idempotency_key=idempotency_key,
         )
     except InvalidIdempotencyKey as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
     except ScraperNotFound as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Scraper not found") from exc
     except (ScraperNotActive, NoEnabledTargets, IdempotencyConflict) as exc:

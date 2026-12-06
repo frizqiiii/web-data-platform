@@ -142,7 +142,7 @@ PostgreSQL port 5434. CI runs Python 3.12.
 | CI, stage 1 | PASS: reported green by the maintainer before merge |
 | CI, stages 2 to 5 and `main` afterwards | UNVERIFIED by the report author: merged by the maintainer; confirm the runs |
 | Docker end to end: a real worker storing extracted records | UNVERIFIED (not run); the integrity tests use scripted engine adapters (SSRF protection blocks loopback) with real pipeline, worker write path and PostgreSQL |
-| Concurrency tests repeated for flakiness | UNVERIFIED (one run per stage) |
+| Concurrency tests repeated for flakiness | PASS: `test_extraction_pipeline_db.py` 5 consecutive local runs, 29 passed each (about 10.7 s per run); not repeated under CI or on a loaded machine |
 
 Fixes found during validation:
 
@@ -187,8 +187,6 @@ Fixes found during validation:
   large datasets.
 - No record export, search or filtering by field value.
 - Dataset slug is immutable; at most 100 datasets per project.
-- The 422 responses still use `HTTP_422_UNPROCESSABLE_ENTITY` (deprecation
-  warning); a global replacement is a separate change.
 - Older gaps remain: browser/Scrapy engines are stubs, no real
   `CredentialProvider`, the example.com integration test depends on a live
   site, no DLQ read endpoint, object storage decision (Phase 8).
@@ -218,8 +216,7 @@ None for Phase 7.
 
 **PASS** against the acceptance criterion, verified by tests on real
 PostgreSQL and Redis. Not claimed: CI results for stages 2 to 5, a Docker
-run of the worker storing real extracted records, flakiness of the
-concurrency tests over many runs, and raw document retention. None of them is
+run of the worker storing real extracted records, and raw document retention. None of them is
 needed to meet the acceptance criterion; each is listed so it is not mistaken
 for verified. The runbook contains a manual Docker check to close the second.
 

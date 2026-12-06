@@ -45,7 +45,7 @@ async def _check_extraction(
     try:
         await validate_extraction(db, project_id=project_id, configuration=configuration)
     except ExtractionConfigInvalid as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, exc.as_detail()) from exc
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, exc.as_detail()) from exc
 
 
 def _to_response(scraper: Scraper) -> ScraperResponse:
