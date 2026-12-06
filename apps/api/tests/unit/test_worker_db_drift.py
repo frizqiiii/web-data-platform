@@ -13,6 +13,7 @@ from app.models.dataset import Dataset
 from app.models.extracted_record import MAX_RECORD_KEY_LENGTH, ExtractedRecord
 from app.models.job import Job
 from app.models.project import Project
+from app.models.raw_document import RAW_DOCUMENT_STATUSES, RawDocument
 from app.models.record_validation_failure import (
     MAX_FAILURES_PER_RUN,
     RecordValidationFailure,
@@ -43,6 +44,7 @@ _PAIRS = [
     (worker_tables.extracted_records, ExtractedRecord),
     (worker_tables.record_validation_failures, RecordValidationFailure),
     (worker_tables.run_extractions, RunExtraction),
+    (worker_tables.raw_documents, RawDocument),
 ]
 
 
@@ -104,3 +106,9 @@ def test_worker_never_writes_datasets_and_record_tables_are_insert_only() -> Non
     ):
         assert f"update({table}" not in source, table
         assert f"delete({table}" not in source, table
+
+
+def test_raw_document_status_literals_are_stable() -> None:
+    # The worker (stage 3+) writes these literals; changing the enum must
+    # be a conscious, migrated change.
+    assert RAW_DOCUMENT_STATUSES == ("PENDING", "AVAILABLE", "DELETING", "DELETED", "MISSING")
