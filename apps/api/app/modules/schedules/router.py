@@ -123,7 +123,7 @@ async def create_schedule_endpoint(
             misfire_grace_seconds=payload.misfire_grace_seconds,
         )
     except InvalidScheduleDefinition as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
     except (ScraperArchived, ScheduleLimitReached) as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
 
@@ -208,7 +208,7 @@ async def update_schedule_endpoint(
             misfire_grace_seconds=payload.misfire_grace_seconds,
         )
     except InvalidScheduleDefinition as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
 
     if changed:
         await db.flush()
@@ -260,7 +260,7 @@ async def resume_schedule_endpoint(
     try:
         changed = resume(schedule)
     except InvalidScheduleDefinition as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
     if changed:
         await db.flush()
         await db.refresh(schedule)

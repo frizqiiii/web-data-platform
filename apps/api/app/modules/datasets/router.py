@@ -171,7 +171,7 @@ async def create_dataset_endpoint(
             schema_definition=payload.schema_definition,
         )
     except svc.InvalidSchemaDefinition as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, exc.as_detail()) from exc
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, exc.as_detail()) from exc
     except svc.SlugAlreadyTaken as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, "Slug already taken") from exc
     except svc.DatasetLimitReached as exc:
@@ -226,7 +226,7 @@ async def update_dataset_endpoint(
             schema_definition=payload.schema_definition,
         )
     except svc.InvalidSchemaDefinition as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, exc.as_detail()) from exc
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, exc.as_detail()) from exc
     except svc.KeyFieldsLocked as exc:
         raise HTTPException(
             status.HTTP_409_CONFLICT, "key_fields cannot change once records exist"

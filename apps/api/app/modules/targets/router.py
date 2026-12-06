@@ -74,7 +74,7 @@ async def create_target_endpoint(
             priority=payload.priority,
         )
     except UnsafeURLError as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
 
     await record_audit_event(
         db,
@@ -101,7 +101,7 @@ async def update_target(
         try:
             apply_url_update(target, payload.url)
         except UnsafeURLError as exc:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
     if payload.name is not None:
         target.name = payload.name
     if payload.enabled is not None:
