@@ -149,6 +149,8 @@ datasets = Table(
     Column("project_id", UUID(as_uuid=True), ForeignKey("projects.id"), nullable=False),
     Column("schema_definition", JSONB, nullable=False),
     Column("schema_version", Integer, nullable=False),
+    Column("version_keep_last", Integer, nullable=True),
+    Column("version_max_age_days", Integer, nullable=True),
 )
 
 # Immutable record versions: the worker only INSERTs (never updates/deletes).
@@ -200,4 +202,28 @@ run_extractions = Table(
     Column("failures_truncated", Boolean, nullable=False),
     Column("source_content_hash", String(64), nullable=False),
     Column("source_content_length", BigInteger, nullable=False),
+)
+
+
+# Phase 8 (ADR-018). Raw document metadata. The worker inserts the PENDING
+# row, marks it AVAILABLE/DELETING/DELETED/MISSING and never reads bytes
+# from here; the object itself lives in object storage.
+raw_documents = Table(
+    "raw_documents",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True),
+    Column("organization_id", UUID(as_uuid=True), nullable=False),
+    Column("scrape_run_id", UUID(as_uuid=True), ForeignKey("scrape_runs.id"), nullable=False),
+    Column("storage_provider", String(32), nullable=False),
+    Column("bucket", String(255), nullable=False),
+    Column("object_key", String(512), nullable=False),
+    Column("content_hash", String(64), nullable=False),
+    Column("content_length", BigInteger, nullable=False),
+    Column("content_type", String(255), nullable=True),
+    Column("status", String(16), nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("stored_at", DateTime(timezone=True), nullable=True),
+    Column("retention_until", DateTime(timezone=True), nullable=True),
+    Column("deleted_at", DateTime(timezone=True), nullable=True),
+    Column("deletion_attempts", Integer, nullable=False),
 )

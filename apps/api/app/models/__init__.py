@@ -10,6 +10,7 @@ from app.models.job import Job
 from app.models.organization import Organization
 from app.models.organization_member import OrganizationMember
 from app.models.project import Project
+from app.models.raw_document import RawDocument
 from app.models.record_validation_failure import RecordValidationFailure
 from app.models.run_extraction import RunExtraction
 from app.models.schedule import Schedule
@@ -35,4 +36,5 @@ __all__ = [
     "ExtractedRecord",
     "RecordValidationFailure",
     "RunExtraction",
+    "RawDocument",
 ]

@@ -39,6 +39,14 @@ class Dataset(TimestampMixin, Base):
             "jsonb_typeof(schema_definition) = 'object'",
             name="ck_datasets_schema_definition_object",
         ),
+        CheckConstraint(
+            "version_keep_last IS NULL OR version_keep_last >= 1",
+            name="ck_datasets_version_keep_last_positive",
+        ),
+        CheckConstraint(
+            "version_max_age_days IS NULL OR version_max_age_days >= 1",
+            name="ck_datasets_version_max_age_days_positive",
+        ),
         Index("ix_datasets_organization_id_created_at", "organization_id", "created_at"),
     )
 
@@ -56,6 +64,10 @@ class Dataset(TimestampMixin, Base):
     schema_version: Mapped[int] = mapped_column(
         Integer, nullable=False, default=1, server_default="1"
     )
+    # Phase 8 (ADR-018): per-dataset record-version retention. NULL = keep
+    # everything (the Phase 7 behaviour). The latest version is never deleted.
+    version_keep_last: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    version_max_age_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )

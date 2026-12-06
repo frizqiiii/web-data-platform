@@ -18,6 +18,7 @@ from app.models.dataset import Dataset
 from app.models.dead_letter import DeadLetter
 from app.models.extracted_record import ExtractedRecord
 from app.models.job import JOB_STATUS_TRANSITIONS, Job, JobStatus
+from app.models.raw_document import RawDocument
 from app.models.record_validation_failure import RecordValidationFailure
 from app.models.run_extraction import RunExtraction
 from app.models.schedule import Schedule
@@ -53,6 +54,7 @@ MIGRATION_PATHS = (
     REPO_ROOT / "migrations" / "versions" / "0007_phase6_schedules.py",
     REPO_ROOT / "migrations" / "versions" / "0008_phase6_job_schedule_lineage.py",
     REPO_ROOT / "migrations" / "versions" / "0009_phase7_data_pipeline.py",
+    REPO_ROOT / "migrations" / "versions" / "0010_phase8_raw_documents.py",
 )
 
 
@@ -173,9 +175,10 @@ def _recorded_upgrade() -> _OpRecorder:
         ("extracted_records", ExtractedRecord),
         ("record_validation_failures", RecordValidationFailure),
         ("run_extractions", RunExtraction),
+        ("raw_documents", RawDocument),
     ],
 )
-def test_migrations_through_0009_match_models(table_name: str, model: Any) -> None:
+def test_migrations_through_0010_match_models(table_name: str, model: Any) -> None:
     recorder = _recorded_upgrade()
     table = model.__table__
 
@@ -227,7 +230,9 @@ def test_migration_chain_and_downgrade_defined() -> None:
     assert (m8.revision, m8.down_revision) == ("0008", "0007")
     m9 = _load_migration(MIGRATION_PATHS[5])
     assert (m9.revision, m9.down_revision) == ("0009", "0008")
-    assert all(callable(m.downgrade) for m in (m4, m5, m6, m7, m8, m9))
+    m10 = _load_migration(MIGRATION_PATHS[6])
+    assert (m10.revision, m10.down_revision) == ("0010", "0009")
+    assert all(callable(m.downgrade) for m in (m4, m5, m6, m7, m8, m9, m10))
 
 
 # --- state machines ---------------------------------------------------------
