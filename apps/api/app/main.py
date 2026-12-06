@@ -5,6 +5,8 @@ from fastapi import FastAPI
 from app.api.router import router
 from app.core.logging import configure_logging
 from app.modules.auth.router import router as auth_router
+from app.modules.datasets.router import project_datasets_router, runs_extraction_router
+from app.modules.datasets.router import router as datasets_router
 from app.modules.executions.router import jobs_router, runs_router, scraper_execute_router
 from app.modules.organizations.router import router as organizations_router
 from app.modules.projects.router import router as projects_router
@@ -38,3 +40,6 @@ app.include_router(jobs_router, prefix="/api/v1")
 app.include_router(runs_router, prefix="/api/v1")
 app.include_router(scraper_schedules_router, prefix="/api/v1")
 app.include_router(schedules_router, prefix="/api/v1")
+app.include_router(project_datasets_router, prefix="/api/v1")
+app.include_router(datasets_router, prefix="/api/v1")
+app.include_router(runs_extraction_router, prefix="/api/v1")

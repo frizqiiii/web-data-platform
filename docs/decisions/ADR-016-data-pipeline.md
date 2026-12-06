@@ -203,8 +203,36 @@ retryable-failed); records and validation failures are inserted in chunks of
 4. Worker processing and atomic storage with `finish_run`; data integrity
    tests on real PostgreSQL (done: stage 4, see "Worker flow" below).
 5. Dataset API (create, read, update, delete) and a read API for records,
-   with RBAC, tenant scope and IDOR tests.
+   with RBAC, tenant scope and IDOR tests (done: stage 5, see "Dataset API"
+   below).
 6. Documentation, `PHASE_7_REPORT.md`, runbook, Docker verification.
+
+## Dataset API (stage 5)
+
+* Create, update and delete need MANAGER; reads need VIEWER. A dataset or run
+  the caller cannot see is a 404 (unknown and foreign ids are
+  indistinguishable). Tenant ids always come from the verified project.
+* `slug` is immutable. A changed `schema_definition` bumps `schema_version`
+  by one; name/description edits and identical definitions do not, and a
+  no-op update writes no audit row.
+* Updates lock the dataset row `FOR UPDATE`, which serializes against the
+  worker's `FOR SHARE` (see "Worker flow"). Two refusals (409): changing
+  `key_fields` once records exist (every old record would re-appear as
+  version 1 under a new key), and a schema that makes a scraper's stored
+  extraction rules invalid (the response lists the scraper ids). This closes
+  the stage 3 known gap at write time; the worker still re-validates at run
+  time.
+* Delete is refused (409) while records exist or a scraper references the
+  dataset. Records are never deleted through the API (retention: Phase 8).
+* Records: `GET /datasets/{id}/records` returns the latest version per key
+  (`DISTINCT ON`), or every version with `all_versions=true`; `key` filters
+  one key; `limit` (max 200) and `offset` apply to the rows returned.
+* Per run: `GET /runs/{id}/extraction` (counters, source hash/length; 404 if
+  the run has none) and `GET /runs/{id}/validation-failures` (paths and
+  codes only, ordered by `record_index`).
+* Audit: DATASET_CREATED / UPDATED / DELETED with ids, slug, version and
+  changed field names; never schema contents or record values.
+* Limit: 100 datasets per project.
 
 ## Consequences
 

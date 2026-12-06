@@ -30,6 +30,7 @@ from app.core.database import get_db
 from app.core.rbac import role_satisfies
 from app.core.redis_client import get_redis_client
 from app.core.sessions import AsyncKeyValueStore, SessionStore
+from app.models.dataset import Dataset
 from app.models.job import Job
 from app.models.organization_member import OrganizationMember, OrgRole
 from app.models.project import Project
@@ -335,6 +336,43 @@ def require_schedule_role(minimum_role: str):
         if membership is None or not role_satisfies(membership.role, minimum_role):
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Insufficient role")
         return schedule
+
+    return _check
+
+
+# --- Phase 7: datasets (ADR-016) --------------------------------------------
+# Same rule as schedules: unknown id and another organization's dataset are
+# both 404; the role is checked only after existence and membership.
+
+
+async def require_dataset(
+    dataset_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Dataset:
+    dataset = await db.scalar(select(Dataset).where(Dataset.id == dataset_id))
+    if dataset is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Dataset not found")
+    membership = await get_membership(
+        db, user_id=current_user.id, organization_id=dataset.organization_id
+    )
+    if membership is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Dataset not found")
+    return dataset
+
+
+def require_dataset_role(minimum_role: str):
+    async def _check(
+        dataset: Dataset = Depends(require_dataset),
+        current_user: User = Depends(get_current_user),
+        db: AsyncSession = Depends(get_db),
+    ) -> Dataset:
+        membership = await get_membership(
+            db, user_id=current_user.id, organization_id=dataset.organization_id
+        )
+        if membership is None or not role_satisfies(membership.role, minimum_role):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Insufficient role")
+        return dataset
 
     return _check
 
