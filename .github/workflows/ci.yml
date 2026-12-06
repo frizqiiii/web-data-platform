@@ -35,9 +35,30 @@ jobs:
       DATABASE_URL: postgresql+asyncpg://platform:platform@localhost:5432/platform_test
       REDIS_URL: redis://localhost:6379/0
       ENVIRONMENT: test
+      # Phase 8 (ADR-017): contract tests also run against a real S3-compatible server.
+      STORAGE_TEST_ENDPOINT: http://127.0.0.1:8333
+      STORAGE_TEST_ACCESS_KEY: platform
+      STORAGE_TEST_SECRET_KEY: platform123
 
     steps:
       - uses: actions/checkout@v4
+
+      # GitHub service containers cannot pass a command, and SeaweedFS needs
+      # `server -s3`, so it is started with docker run (same pinned digest
+      # as docker-compose.yml).
+      - name: Start object storage (SeaweedFS)
+        run: |
+          docker run -d --name storage -p 127.0.0.1:8333:8333 \
+            -e AWS_ACCESS_KEY_ID=platform -e AWS_SECRET_ACCESS_KEY=platform123 \
+            chrislusf/seaweedfs@sha256:01e431db4f26c46be5c9a038e52931e7a067066b4d1fa3cbf08f720481f8466d \
+            server -s3 -dir=/data
+          for i in $(seq 1 60); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8333/ || true)
+            if [ "$code" != "000" ]; then echo "storage up (HTTP $code)"; exit 0; fi
+            sleep 2
+          done
+          docker logs storage | tail -50
+          echo "storage did not start"; exit 1
 
       - name: Install uv
         uses: astral-sh/setup-uv@v3

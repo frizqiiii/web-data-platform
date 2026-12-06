@@ -240,5 +240,5 @@ no application to deploy would be premature.
 - The example.com integration test depends on a live site (violates master
   prompt section 79; to be replaced by a local fixture server).
 - API responses do not use the `{"data","meta"}` envelope (ADR-007).
-- Object storage: the compose `minio` service is behind the `storage` profile because the upstream MinIO images were withdrawn (Docker Hub and Quay pulls are denied); nothing uses object storage before Phase 8, where the backend will be decided in an ADR.
+- Object storage (ADR-017): the compose `storage` service is SeaweedFS (digest-pinned, dev credentials); the MinIO upstream images were withdrawn and MinIO was rejected. `packages/storage` is a provider-neutral S3-subset interface (boto3 adapter + in-memory fake); nothing writes raw documents yet (Phase 8 stage 3).
 - Per-phase detail and open gaps: `PHASE_*_REPORT.md`.

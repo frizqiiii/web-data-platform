@@ -18,7 +18,7 @@ This is the baseline architecture from the Master Engineering Prompt
              ┌──────────────────┼──────────────────┐
              │                  │                  │
              ▼                  ▼                  ▼
-        PostgreSQL           Redis            Object Storage (MinIO)
+        PostgreSQL           Redis            Object Storage (S3)
              │                  │
              │                  ▼
              │              Task Queue (Celery)

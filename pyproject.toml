@@ -36,6 +36,9 @@ api = [
     # Phase 7 stage 2 (ADR-016 D4): packages/pipeline validates CSS
     # selectors at write time (soupsieve comes with beautifulsoup4).
     "beautifulsoup4>=4.12",
+    # Phase 8 stage 2 (ADR-017): S3-compatible object storage client behind
+    # packages/storage. >=1.36 for the `when_required` checksum settings.
+    "boto3>=1.36",
 ]
 worker = [
     "celery[redis]>=5.4",
@@ -53,6 +56,9 @@ worker = [
     "asyncpg>=0.29",
     # Phase 7 stage 2 (ADR-016 D4): HTML parsing in packages/pipeline.
     "beautifulsoup4>=4.12",
+    # Phase 8 stage 2 (ADR-017): S3-compatible object storage client behind
+    # packages/storage. >=1.36 for the `when_required` checksum settings.
+    "boto3>=1.36",
 ]
 scheduler = [
     "celery[redis]>=5.4",
@@ -118,12 +124,15 @@ warn_unused_configs = true
 disallow_untyped_defs = false
 exclude = ["migrations/"]
 
+# boto3/botocore are imported lazily by packages/storage and ship no
+# inline types (boto3-stubs is not a dependency).
+#
 # celery ships no type stubs / py.typed marker upstream (found by
 # actually running mypy — see PHASE_0_REPORT.md). Not our code being
 # untyped; ignoring missing stubs for this one third-party package
 # is the honest fix, not a blanket relaxation of mypy for our code.
 [[tool.mypy.overrides]]
-module = ["celery.*", "kombu.*", "croniter.*"]
+module = ["celery.*", "kombu.*", "croniter.*", "boto3.*", "botocore.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

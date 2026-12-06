@@ -170,3 +170,22 @@ curl -s -b cookies.txt "localhost:8000/api/v1/datasets/<dataset_id>/records?all_
 ```
 Run it twice: the second run should report `records_unchanged` and add no
 version. Targets must pass SSRF validation (public addresses only).
+
+## Object storage (Phase 8)
+
+Local and CI use SeaweedFS (ADR-017); production uses AWS S3 through the same
+interface (`packages/storage`).
+
+```bash
+docker compose up -d storage                      # S3 API on http://127.0.0.1:8333
+export STORAGE_TEST_ENDPOINT=http://127.0.0.1:8333
+export STORAGE_TEST_ACCESS_KEY=platform STORAGE_TEST_SECRET_KEY=platform123
+uv run pytest apps/worker/tests/storage -q        # contract suite also runs against the real server
+```
+
+Without `STORAGE_TEST_ENDPOINT` the contract suite runs against the in-memory
+store and a fake S3 client only (CI always sets it). `scripts/storage_spike.py`
+re-runs the provider compatibility checks against any S3-compatible endpoint.
+SeaweedFS rejects server-side-encryption headers, so local runs use
+`STORAGE_ENCRYPTION=none`; production must not.
+

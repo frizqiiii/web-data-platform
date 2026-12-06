@@ -4,7 +4,7 @@
 x-container-env: &container-env
   DATABASE_URL: postgresql+asyncpg://platform:platform@postgres:5432/platform
   REDIS_URL: redis://redis:6379/0
-  MINIO_ENDPOINT: minio:9000
+  STORAGE_ENDPOINT_URL: http://storage:8333
 
 services:
   postgres:
@@ -33,29 +33,23 @@ services:
       timeout: 5s
       retries: 10
 
-  # Object storage is NOT part of the default `docker compose up`: no
-  # application code uses it before Phase 8, and the upstream MinIO
-  # images (minio/minio on Docker Hub and Quay) are no longer pullable,
-  # so the default stack would fail on a fresh machine. The storage
-  # backend is decided in Phase 8 (ADR). Opt in only if you already have
-  # the image: docker compose --profile storage up minio
-  minio:
-    profiles: ["storage"]
-    image: minio/minio:latest
-    command: server /data --console-address ":9001"
+  # S3-compatible object storage for raw documents (Phase 8, ADR-017).
+  # SeaweedFS (Apache-2.0), image pinned by digest (verified by
+  # scripts/storage_spike.py). Credentials are dev-only. The bucket is not
+  # created here: `scripts/storage_spike.py` and the test fixtures create
+  # theirs; production buckets are provisioned outside compose.
+  # NOTE: SeaweedFS rejects server-side encryption headers, so local runs
+  # use STORAGE_ENCRYPTION=none (see ADR-017).
+  storage:
+    image: chrislusf/seaweedfs@sha256:01e431db4f26c46be5c9a038e52931e7a067066b4d1fa3cbf08f720481f8466d
+    command: server -s3 -dir=/data
     environment:
-      MINIO_ROOT_USER: platform
-      MINIO_ROOT_PASSWORD: platform123
+      AWS_ACCESS_KEY_ID: platform
+      AWS_SECRET_ACCESS_KEY: platform123
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "127.0.0.1:8333:8333"
     volumes:
-      - minio_data:/data
-    healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
+      - storage_data:/data
 
   api:
     build:
@@ -114,4 +108,4 @@ services:
 
 volumes:
   postgres_data:
-  minio_data:
+  storage_data:
