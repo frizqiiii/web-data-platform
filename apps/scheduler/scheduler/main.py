@@ -17,6 +17,7 @@ from scheduler.dispatch import TickResult, run_due_schedules
 from scheduler.heartbeat import write_heartbeat
 from scheduler.logging import configure_logging
 from scheduler.loop import SchedulerLoop
+from scheduler.periodic import build_periodic_tasks
 from scheduler.publisher import CelerySender, TaskSender
 
 log = structlog.get_logger("scheduler.main")
@@ -45,6 +46,7 @@ async def run_forever(
         poll_interval_seconds=settings.poll_interval_seconds,
         sweeper_interval_seconds=settings.sweeper_interval_seconds,
         heartbeat=lambda: write_heartbeat(settings.heartbeat_path),
+        periodic=build_periodic_tasks(settings),
     )
 
     running = asyncio.get_running_loop()

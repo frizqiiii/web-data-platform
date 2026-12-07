@@ -105,6 +105,9 @@ def _advisory_key(dataset_id: uuid.UUID) -> int:
     return int.from_bytes(dataset_id.bytes[:8], "big", signed=True)
 
 
+advisory_key = _advisory_key  # shared with the retention sweep (same per-dataset lock)
+
+
 def _chunks(rows: list[dict], size: int = _INSERT_CHUNK) -> list[list[dict]]:
     return [rows[i : i + size] for i in range(0, len(rows), size)]
 

@@ -49,6 +49,19 @@ class WorkerSettings(BaseSettings):
     # Retention for a scraper that sets none; and the hard cap no scraper can exceed.
     raw_default_retention_days: int = Field(30, ge=1)
     raw_max_retention_days: int = Field(365, ge=1)
+    # Phase 8 stage 5 (ADR-018): retention and reconciliation. A raw delete that
+    # failed this many times stays DELETING (logged every pass, never retried
+    # automatically again) until an operator looks at it.
+    raw_sweep_batch_size: int = Field(100, ge=1, le=1000)
+    raw_delete_max_attempts: int = Field(5, ge=1, le=100)
+    # Record versions: rows deleted per transaction, and transactions per dataset per pass.
+    version_sweep_batch_size: int = Field(500, ge=1, le=5000)
+    version_sweep_max_batches: int = Field(10, ge=1, le=1000)
+    # A PENDING raw document is only cleaned up after this long. Must exceed
+    # stale_running_seconds so a run that is still being reclaimed is never touched.
+    raw_pending_grace_seconds: int = Field(3600, gt=0)
+    # Upper bound on objects looked at by one daily orphan scan.
+    reconcile_scan_max_keys: int = Field(100_000, ge=1000)
 
     @field_validator(
         "storage_endpoint_url",
@@ -84,6 +97,8 @@ class WorkerSettings(BaseSettings):
         # earlier would fail healthy runs.
         if self.stale_running_seconds <= SCRAPE_HARD_TIME_LIMIT_SECONDS:
             raise ValueError("stale_running_seconds must exceed the task hard time limit")
+        if self.raw_pending_grace_seconds <= self.stale_running_seconds:
+            raise ValueError("raw_pending_grace_seconds must exceed stale_running_seconds")
         if self.raw_default_retention_days > self.raw_max_retention_days:
             raise ValueError("raw_default_retention_days must not exceed raw_max_retention_days")
         # ADR-017: production must request provider-side encryption.

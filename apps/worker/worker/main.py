@@ -15,7 +15,10 @@ from worker.core.dispatch import (
     QUEUE_MAINTENANCE,
     QUEUE_SCRAPE_DEFAULT,
     RECLAIM_TASK_NAME,
+    RETENTION_RAW_TASK_NAME,
+    RETENTION_VERSIONS_TASK_NAME,
     SCRAPE_TARGET_TASK_NAME,
+    STORAGE_RECONCILE_TASK_NAME,
     VISIBILITY_TIMEOUT_SECONDS,
 )
 
@@ -25,7 +28,12 @@ app = Celery(
     "web_data_platform_worker",
     broker=str(settings.redis_url),
     backend=str(settings.redis_url),
-    include=["worker.tasks.ping", "worker.tasks.scrape", "worker.tasks.maintenance"],
+    include=[
+        "worker.tasks.ping",
+        "worker.tasks.scrape",
+        "worker.tasks.maintenance",
+        "worker.tasks.retention",
+    ],
 )
 
 app.conf.update(
@@ -42,6 +50,9 @@ app.conf.update(
         SCRAPE_TARGET_TASK_NAME: {"queue": QUEUE_SCRAPE_DEFAULT},
         PING_TASK_NAME: {"queue": QUEUE_MAINTENANCE},
         RECLAIM_TASK_NAME: {"queue": QUEUE_MAINTENANCE},
+        RETENTION_RAW_TASK_NAME: {"queue": QUEUE_MAINTENANCE},
+        RETENTION_VERSIONS_TASK_NAME: {"queue": QUEUE_MAINTENANCE},
+        STORAGE_RECONCILE_TASK_NAME: {"queue": QUEUE_MAINTENANCE},
     },
     # ADR-012: acknowledge AFTER the task finishes so a crashed worker's
     # message is redelivered; the DB compare-and-set claim makes the

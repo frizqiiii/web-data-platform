@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 from scheduler.dispatch import Dispatched, Outcome, TickResult
 from scheduler.loop import QUEUE_MAINTENANCE, RECLAIM_TASK_NAME, SchedulerLoop
+from scheduler.periodic import PeriodicTask
 from scheduler.publisher import QUEUE_SCRAPE_DEFAULT, SCRAPE_TARGET_TASK_NAME
 
 
@@ -170,3 +171,60 @@ async def test_stop_interrupts_the_wait_promptly() -> None:
 
     loop = _loop(tick, _Sender(), [], poll=60.0)
     await asyncio.wait_for(loop.run(stop), timeout=2)  # would take 60 s without the event
+
+
+# --- Phase 8 stage 5: periodic maintenance triggers --------------------------
+
+
+def _periodic_loop(sender: _Sender, clock: _Clock, tasks: list[PeriodicTask]) -> SchedulerLoop:
+    async def tick() -> TickResult:
+        return TickResult()
+
+    return SchedulerLoop(
+        tick=tick,
+        sender=sender,
+        poll_interval_seconds=0.01,
+        sweeper_interval_seconds=60.0,
+        heartbeat=lambda: None,
+        clock=clock,
+        periodic=tasks,
+        periodic_initial_delay_seconds=10.0,
+    )
+
+
+@pytest.mark.asyncio
+async def test_periodic_tasks_fire_after_initial_delay_then_every_interval() -> None:
+    clock, sender = _Clock(), _Sender()
+    fast = PeriodicTask("fast", "worker.tasks.x.fast", 30.0)
+    daily = PeriodicTask("daily", "worker.tasks.x.daily", 86400.0, args=(True,))
+    loop = _periodic_loop(sender, clock, [fast, daily])
+
+    assert await loop.maybe_trigger_periodic() == []
+    clock.now += 11  # both are due: the first trigger is min(interval, initial delay)
+    assert await loop.maybe_trigger_periodic() == ["fast", "daily"]
+    assert sender.sent == [
+        ("worker.tasks.x.fast", [], "maintenance"),
+        ("worker.tasks.x.daily", [True], "maintenance"),
+    ]
+    clock.now += 29
+    assert await loop.maybe_trigger_periodic() == []
+    clock.now += 2
+    assert await loop.maybe_trigger_periodic() == ["fast"]  # daily waits a whole day
+
+
+@pytest.mark.asyncio
+async def test_periodic_trigger_failure_is_swallowed_and_rescheduled() -> None:
+    clock = _Clock()
+    loop = _periodic_loop(_Sender(fail=True), clock, [PeriodicTask("t", "worker.tasks.x.t", 30.0)])
+    clock.now += 11
+    assert await loop.maybe_trigger_periodic() == []
+    clock.now += 1
+    assert await loop.maybe_trigger_periodic() == []  # not retried every poll
+
+
+@pytest.mark.asyncio
+async def test_loop_without_periodic_tasks_triggers_nothing() -> None:
+    clock = _Clock()
+    loop = _periodic_loop(_Sender(), clock, [])
+    clock.now += 10_000
+    assert await loop.maybe_trigger_periodic() == []
