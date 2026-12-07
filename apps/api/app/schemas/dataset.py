@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from app.schemas.project import SLUG_PATTERN
 
 MAX_SCHEMA_JSON_CHARS = 64_000
+MAX_VERSION_LIMIT = 1_000_000
 
 
 def _bounded(value: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -49,6 +50,10 @@ class DatasetUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=255)
     description: str | None = Field(default=None, max_length=10_000)
     schema_definition: dict[str, Any] | None = None
+    # Record-version retention (ADR-018 D6). Omitted = unchanged; null = keep
+    # all versions; a number >= 1 = the limit. strict: "30" / true are rejected.
+    version_keep_last: int | None = Field(default=None, ge=1, le=MAX_VERSION_LIMIT, strict=True)
+    version_max_age_days: int | None = Field(default=None, ge=1, le=MAX_VERSION_LIMIT, strict=True)
 
     @field_validator("name")
     @classmethod
@@ -61,7 +66,13 @@ class DatasetUpdate(BaseModel):
 
     @model_validator(mode="after")
     def _require_a_change(self) -> Self:
-        if self.name is None and self.description is None and self.schema_definition is None:
+        if not self.model_fields_set & {
+            "name",
+            "description",
+            "schema_definition",
+            "version_keep_last",
+            "version_max_age_days",
+        }:
             raise ValueError("at least one field must be provided")
         return self
 
@@ -75,6 +86,8 @@ class DatasetResponse(BaseModel):
     description: str | None
     schema_definition: dict[str, Any]
     schema_version: int
+    version_keep_last: int | None
+    version_max_age_days: int | None
     created_at: datetime
     updated_at: datetime
 

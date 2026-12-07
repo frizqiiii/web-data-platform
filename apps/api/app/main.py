@@ -10,6 +10,8 @@ from app.modules.datasets.router import router as datasets_router
 from app.modules.executions.router import jobs_router, runs_router, scraper_execute_router
 from app.modules.organizations.router import router as organizations_router
 from app.modules.projects.router import router as projects_router
+from app.modules.raw_documents.router import router as raw_documents_router
+from app.modules.raw_documents.router import runs_raw_router
 from app.modules.schedules.router import router as schedules_router
 from app.modules.schedules.router import scraper_schedules_router
 from app.modules.scrapers.router import project_scrapers_router
@@ -43,3 +45,5 @@ app.include_router(schedules_router, prefix="/api/v1")
 app.include_router(project_datasets_router, prefix="/api/v1")
 app.include_router(datasets_router, prefix="/api/v1")
 app.include_router(runs_extraction_router, prefix="/api/v1")
+app.include_router(runs_raw_router, prefix="/api/v1")
+app.include_router(raw_documents_router, prefix="/api/v1")

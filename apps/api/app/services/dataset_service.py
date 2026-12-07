@@ -166,6 +166,13 @@ async def lock_dataset(db: AsyncSession, dataset: Dataset) -> None:
     await db.refresh(dataset, with_for_update=True)
 
 
+class _Unset:
+    """Marker type: the caller did not mention the field."""
+
+
+UNSET = _Unset()
+
+
 async def apply_update(
     db: AsyncSession,
     dataset: Dataset,
@@ -173,10 +180,23 @@ async def apply_update(
     name: str | None,
     description: str | None,
     schema_definition: dict[str, Any] | None,
+    version_keep_last: int | None | _Unset = UNSET,
+    version_max_age_days: int | None | _Unset = UNSET,
 ) -> list[str]:
-    """Returns the names of the fields that actually changed ([] = no-op)."""
+    """Returns the names of the fields that actually changed ([] = no-op).
+
+    For the two retention fields UNSET = leave alone, None = keep all versions."""
     await lock_dataset(db, dataset)
     changed: list[str] = []
+    if not isinstance(version_keep_last, _Unset) and version_keep_last != dataset.version_keep_last:
+        dataset.version_keep_last = version_keep_last
+        changed.append("version_keep_last")
+    if (
+        not isinstance(version_max_age_days, _Unset)
+        and version_max_age_days != dataset.version_max_age_days
+    ):
+        dataset.version_max_age_days = version_max_age_days
+        changed.append("version_max_age_days")
     if name is not None and name != dataset.name:
         dataset.name = name
         changed.append("name")
