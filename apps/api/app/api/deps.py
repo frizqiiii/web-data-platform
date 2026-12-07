@@ -34,6 +34,7 @@ from app.models.dataset import Dataset
 from app.models.job import Job
 from app.models.organization_member import OrganizationMember, OrgRole
 from app.models.project import Project
+from app.models.raw_document import RawDocument
 from app.models.schedule import Schedule
 from app.models.scrape_run import ScrapeRun
 from app.models.scraper import Scraper
@@ -373,6 +374,43 @@ def require_dataset_role(minimum_role: str):
         if membership is None or not role_satisfies(membership.role, minimum_role):
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Insufficient role")
         return dataset
+
+    return _check
+
+
+# --- Phase 8: raw documents (ADR-018) ----------------------------------------
+# 404-not-403 again: a document of another organization looks exactly like
+# one that does not exist. The role is checked after existence and membership.
+
+
+async def require_raw_document(
+    document_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> RawDocument:
+    doc = await db.scalar(select(RawDocument).where(RawDocument.id == document_id))
+    if doc is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Raw document not found")
+    membership = await get_membership(
+        db, user_id=current_user.id, organization_id=doc.organization_id
+    )
+    if membership is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Raw document not found")
+    return doc
+
+
+def require_raw_document_role(minimum_role: str):
+    async def _check(
+        doc: RawDocument = Depends(require_raw_document),
+        current_user: User = Depends(get_current_user),
+        db: AsyncSession = Depends(get_db),
+    ) -> RawDocument:
+        membership = await get_membership(
+            db, user_id=current_user.id, organization_id=doc.organization_id
+        )
+        if membership is None or not role_satisfies(membership.role, minimum_role):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Insufficient role")
+        return doc
 
     return _check
 

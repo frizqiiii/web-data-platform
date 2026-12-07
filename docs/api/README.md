@@ -49,3 +49,27 @@ An invalid definition is **422** with `[{path, code}]`. Conflicts are **409**: s
 project dataset limit (100), `key_fields` change once records exist, a schema change that
 would invalidate a scraper's extraction rules (`detail.scraper_ids`), and deleting a dataset
 that has records or is referenced by a scraper. Records are read-only over the API.
+
+`PATCH /datasets/{id}` also accepts `version_keep_last` and `version_max_age_days` (integers >= 1, strict;
+omitted = unchanged, `null` = keep all versions). They are only stored here; the sweep that applies
+them is stage 5. A no-op write is not audited; the audit entry lists the changed field names.
+
+## Raw documents (Phase 8, ADR-018)
+
+- `GET /api/v1/runs/{id}/raw-document` (VIEWER): metadata only (`status`, `content_hash`,
+  `content_length`, `content_type`, timestamps). Bucket and object key are never returned. 404 when
+  the run is not visible or has no document.
+- `GET /api/v1/raw-documents/{id}/download` (ANALYST): the bytes, through the API (no presigned
+  URLs), verified against the stored SHA-256. Always `application/octet-stream` with
+  `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, a sandbox CSP and
+  `Cache-Control: private, no-store`. Audited (`RAW_DOCUMENT_DOWNLOADED`).
+- `DELETE /api/v1/raw-documents/{id}` (MANAGER, CSRF): AVAILABLE/MISSING -> DELETING -> object
+  deleted -> DELETED tombstone (hash and length are kept). Idempotent (a second call is 204 and not
+  audited again). Audited (`RAW_DOCUMENT_DELETED`).
+
+Errors: **404** not visible/unknown (never 403 for another organization), **403** role too low,
+**409** document still PENDING, **410** DELETING/DELETED/MISSING (a missing object moves the row to
+MISSING), **502** hash mismatch (audited `RAW_DOCUMENT_INTEGRITY_FAILED`, fixed message, bytes never
+sent), **503** storage unreachable/not configured/row from another bucket (fixed message).
+A failed delete leaves the row in DELETING; repeating the call finishes it. The body is held in
+memory while serving (bounded by the worker's capture cap of 5 MB).

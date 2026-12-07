@@ -82,3 +82,18 @@ Implemented as designed in D1 to D4, with these deliberate differences from
   active probe (write a test object and read back its reported encryption)
   is not implemented: the key guard allows only raw-document keys and
   SeaweedFS cannot report encryption, so it can only be verified on AWS S3.
+
+## Stage 4 (API): implementation notes
+
+* Download and delete go through `services/raw_document_service.py`. The database is committed
+  between the state change and the storage call, so no transaction spans network I/O.
+* Download serves only AVAILABLE rows; the bytes are read with `max_bytes = content_length` and
+  `expected_sha256_hex = content_hash`. A row whose bucket differs from the configured one is never
+  read (503). A missing object moves the row to MISSING.
+* Delete locks the row (`FOR UPDATE`), moves it to DELETING, commits, deletes the object (already
+  absent counts as deleted), then writes the DELETED tombstone. A storage failure increments
+  `deletion_attempts`, leaves DELETING and answers 503; the stage 5 sweeper finishes such rows.
+* Downloads are not streamed chunk by chunk: the adapter reads the object whole (<= 5 MB cap).
+* Settings: the API gets the same `STORAGE_*` variables and production encryption guard as the worker.
+* Status: authored without PostgreSQL/FastAPI in the sandbox; **UNVERIFIED** until the integration
+  tests run locally and in CI.

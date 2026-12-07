@@ -65,6 +65,8 @@ def _to_response(d: Dataset) -> DatasetResponse:
         description=d.description,
         schema_definition=d.schema_definition,
         schema_version=d.schema_version,
+        version_keep_last=d.version_keep_last,
+        version_max_age_days=d.version_max_age_days,
         created_at=d.created_at,
         updated_at=d.updated_at,
     )
@@ -224,6 +226,16 @@ async def update_dataset_endpoint(
             name=payload.name,
             description=payload.description,
             schema_definition=payload.schema_definition,
+            version_keep_last=(
+                payload.version_keep_last
+                if "version_keep_last" in payload.model_fields_set
+                else svc.UNSET
+            ),
+            version_max_age_days=(
+                payload.version_max_age_days
+                if "version_max_age_days" in payload.model_fields_set
+                else svc.UNSET
+            ),
         )
     except svc.InvalidSchemaDefinition as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, exc.as_detail()) from exc

@@ -10,7 +10,7 @@ raises at import/instantiation time, not at first use.
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, PostgresDsn, RedisDsn
+from pydantic import Field, PostgresDsn, RedisDsn, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -43,6 +43,45 @@ class Settings(BaseSettings):
     job_default_max_attempts: int = Field(3, ge=1, le=10)
 
     log_level: str = "INFO"
+
+    # Phase 8 (ADR-017/018): object storage, read/delete only (the worker writes).
+    # All optional: with no bucket the raw-document download/delete endpoints
+    # answer 503 and everything else is unaffected.
+    storage_provider: str = Field("s3", min_length=1, max_length=32)
+    storage_endpoint_url: str | None = None  # empty = AWS S3
+    storage_region: str = "us-east-1"
+    storage_bucket: str | None = None
+    storage_access_key_id: SecretStr | None = None  # empty = boto3 default chain
+    storage_secret_access_key: SecretStr | None = None
+    storage_force_path_style: bool = False
+    storage_encryption: Literal["none", "sse-s3", "sse-kms"] = "none"
+    storage_kms_key_id: str | None = None
+
+    @field_validator(
+        "storage_endpoint_url",
+        "storage_bucket",
+        "storage_access_key_id",
+        "storage_secret_access_key",
+        "storage_kms_key_id",
+        mode="before",
+    )
+    @classmethod
+    def _empty_is_unset(cls, value: object) -> object:
+        # A shared .env often carries `STORAGE_ENDPOINT_URL=` for "use AWS".
+        return None if isinstance(value, str) and not value.strip() else value
+
+    @model_validator(mode="after")
+    def _check_storage(self) -> "Settings":
+        # Same rules as the worker's settings (ADR-017).
+        if (
+            self.environment == "production"
+            and self.storage_bucket
+            and (self.storage_encryption == "none")
+        ):
+            raise ValueError("storage_encryption must be sse-s3 or sse-kms in production")
+        if self.storage_kms_key_id and self.storage_encryption != "sse-kms":
+            raise ValueError("storage_kms_key_id requires storage_encryption=sse-kms")
+        return self
 
 
 @lru_cache
