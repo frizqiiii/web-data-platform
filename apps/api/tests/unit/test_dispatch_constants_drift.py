@@ -158,6 +158,18 @@ def test_reclaim_task_is_registered_and_routed_to_maintenance() -> None:
     assert routes[worker_dispatch.RECLAIM_TASK_NAME]["queue"] == worker_dispatch.QUEUE_MAINTENANCE
 
 
+def test_retention_tasks_are_registered_and_routed_to_maintenance() -> None:
+    celery_app.loader.import_default_modules()
+    routes = celery_app.conf.task_routes
+    for name in (
+        worker_dispatch.RETENTION_RAW_TASK_NAME,
+        worker_dispatch.RETENTION_VERSIONS_TASK_NAME,
+        worker_dispatch.STORAGE_RECONCILE_TASK_NAME,
+    ):
+        assert name in celery_app.tasks
+        assert routes[name]["queue"] == worker_dispatch.QUEUE_MAINTENANCE
+
+
 def test_traceback_cap_matches_api_model() -> None:
     assert ww.MAX_TRACEBACK_LENGTH == API_MAX_TRACEBACK
 

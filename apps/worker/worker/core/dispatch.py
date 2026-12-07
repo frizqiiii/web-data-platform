@@ -26,6 +26,10 @@ ALL_QUEUES: tuple[str, ...] = (
 SCRAPE_TARGET_TASK_NAME = "worker.tasks.scrape.scrape_target"
 PING_TASK_NAME = "worker.tasks.ping.ping"
 RECLAIM_TASK_NAME = "worker.tasks.maintenance.reclaim_stale_runs"
+# Phase 8 stage 5 (ADR-018): triggered periodically by the scheduler.
+RETENTION_RAW_TASK_NAME = "worker.tasks.retention.retention_sweep_raw"
+RETENTION_VERSIONS_TASK_NAME = "worker.tasks.retention.retention_sweep_versions"
+STORAGE_RECONCILE_TASK_NAME = "worker.tasks.retention.storage_reconcile"
 
 # Per-task time limits. The largest per-run timeout the API accepts is
 # 300 s (scraper_configuration `timeout_seconds` max); the soft limit

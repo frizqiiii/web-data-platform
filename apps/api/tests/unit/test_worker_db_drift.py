@@ -9,6 +9,7 @@ a duplicated literal drifts.
 """
 
 import pytest
+from app.models.audit_log import AuditLog
 from app.models.dataset import Dataset
 from app.models.extracted_record import MAX_RECORD_KEY_LENGTH, ExtractedRecord
 from app.models.job import Job
@@ -45,6 +46,7 @@ _PAIRS = [
     (worker_tables.record_validation_failures, RecordValidationFailure),
     (worker_tables.run_extractions, RunExtraction),
     (worker_tables.raw_documents, RawDocument),
+    (worker_tables.audit_logs, AuditLog),
 ]
 
 
@@ -106,6 +108,21 @@ def test_worker_never_writes_datasets_and_record_tables_are_insert_only() -> Non
     ):
         assert f"update({table}" not in source, table
         assert f"delete({table}" not in source, table
+
+
+def test_only_the_retention_module_deletes_record_versions() -> None:
+    import inspect
+    import pathlib
+
+    import worker
+
+    root = pathlib.Path(inspect.getfile(worker)).parent
+    offenders = [
+        str(path.relative_to(root))
+        for path in root.rglob("*.py")
+        if "delete(extracted_records" in path.read_text() and path.name != "retention.py"
+    ]
+    assert offenders == []
 
 
 def test_raw_document_status_literals_are_stable() -> None:

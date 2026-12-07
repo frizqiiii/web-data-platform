@@ -39,6 +39,14 @@ class SchedulerSettings(BaseSettings):
     # triggered. Several scheduler instances each trigger it; the sweeper
     # is idempotent (claim CAS), so duplicates are harmless.
     sweeper_interval_seconds: float = Field(60.0, gt=0)
+    # Phase 8 stage 5 (ADR-018): how often the retention / reconciliation tasks
+    # are triggered. The first trigger happens shortly after start (see the
+    # loop), so a scheduler that restarts more often than the daily scan
+    # interval still runs the scan.
+    retention_raw_interval_seconds: float = Field(900.0, gt=0)
+    retention_versions_interval_seconds: float = Field(3600.0, gt=0)
+    reconcile_interval_seconds: float = Field(3600.0, gt=0)
+    reconcile_scan_interval_seconds: float = Field(86400.0, gt=0)
     heartbeat_path: str = DEFAULT_HEARTBEAT_PATH
     heartbeat_max_age_seconds: float = Field(DEFAULT_HEARTBEAT_MAX_AGE_SECONDS, gt=0)
 

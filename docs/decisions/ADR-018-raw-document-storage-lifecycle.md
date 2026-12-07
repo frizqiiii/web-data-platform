@@ -97,3 +97,24 @@ Implemented as designed in D1 to D4, with these deliberate differences from
 * Settings: the API gets the same `STORAGE_*` variables and production encryption guard as the worker.
 * Status: authored without PostgreSQL/FastAPI in the sandbox; **UNVERIFIED** until the integration
   tests run locally and in CI.
+
+## Stage 5 (retention and reconciliation): implementation notes
+
+* Raw sweep: one row per transaction. The row is locked (`FOR UPDATE SKIP LOCKED`), set DELETING,
+  the object is deleted while the lock is held, then the row becomes DELETED. A failure increments
+  `deletion_attempts` and the row is skipped for the rest of the pass; after `raw_delete_max_attempts`
+  (5) it stays DELETING and is logged on every pass. An absent object counts as deleted.
+* Version sweep: a historical version is deleted only if no rule keeps it (rank 1 is always kept;
+  `version_keep_last` keeps ranks <= N; `version_max_age_days` keeps rows newer than the limit; with both
+  rules a version kept by either survives). It takes the extraction writer's advisory lock, so a sweep and
+  an extraction of the same dataset never interleave. One audit row per batch (counts and version range).
+  `worker/db/retention.py` is the only worker module that deletes `extracted_records`
+  (drift-tested).
+* Reconcile: only provable cases are resolved automatically (see the operations runbook). The bucket
+  scan is report-only; unknown objects are never deleted.
+* The scheduler got a generic list of periodic tasks (`scheduler/periodic.py`); the ADR-013 sweeper
+  trigger is unchanged. Task names are duplicated in the scheduler and drift-tested.
+* Deviation from the plan: no separate retention-pass audit row for reconcile; the raw sweep writes one
+  system-level `RAW_DOCUMENTS_EXPIRED` row (organization NULL, counts only) per pass that deleted something.
+* Status: authored without PostgreSQL/Celery in the sandbox; **UNVERIFIED** until the integration tests
+  run locally and in CI. Not exercised: real AWS S3 deletes, bucket scans at scale.

@@ -65,6 +65,36 @@ def test_sweeper_trigger_constants_match_worker() -> None:
     assert sched_loop.QUEUE_MAINTENANCE == worker_dispatch.QUEUE_MAINTENANCE
 
 
+def test_periodic_task_constants_match_worker() -> None:
+    from scheduler import periodic as sched_periodic
+
+    assert sched_periodic.RETENTION_RAW_TASK_NAME == worker_dispatch.RETENTION_RAW_TASK_NAME
+    assert (
+        sched_periodic.RETENTION_VERSIONS_TASK_NAME == worker_dispatch.RETENTION_VERSIONS_TASK_NAME
+    )
+    assert sched_periodic.STORAGE_RECONCILE_TASK_NAME == worker_dispatch.STORAGE_RECONCILE_TASK_NAME
+    assert sched_periodic.QUEUE_MAINTENANCE == worker_dispatch.QUEUE_MAINTENANCE
+
+
+def test_periodic_tasks_cover_every_retention_task_with_sane_intervals() -> None:
+    from scheduler.config import SchedulerSettings
+    from scheduler.periodic import build_periodic_tasks
+
+    settings = SchedulerSettings(  # type: ignore[call-arg]
+        redis_url="redis://localhost:6379/0",  # type: ignore[arg-type]
+        database_url="postgresql+asyncpg://u:p@localhost:5432/x",  # type: ignore[arg-type]
+    )
+    tasks = build_periodic_tasks(settings)
+    assert {t.task_name for t in tasks} == {
+        worker_dispatch.RETENTION_RAW_TASK_NAME,
+        worker_dispatch.RETENTION_VERSIONS_TASK_NAME,
+        worker_dispatch.STORAGE_RECONCILE_TASK_NAME,
+    }
+    scan = [t for t in tasks if t.args == (True,)]
+    assert len(scan) == 1 and scan[0].interval_seconds == 86400.0
+    assert all(t.interval_seconds > 0 for t in tasks)
+
+
 def test_default_retry_budget_matches_api() -> None:
     api_default = Settings.model_fields["job_default_max_attempts"].default
     sched_default = SchedulerSettings.model_fields["job_default_max_attempts"].default

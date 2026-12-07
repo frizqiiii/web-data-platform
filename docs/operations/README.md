@@ -135,9 +135,14 @@ A run whose records are all invalid is still SUCCEEDED: look at
 ### Integrity checks (expect zero rows)
 
 ```sql
--- versions are contiguous per key (1..n)
-SELECT dataset_id, record_key, count(*), max(version)
-FROM extracted_records GROUP BY 1, 2 HAVING max(version) <> count(*);
+-- versions are contiguous per key (1..n), for datasets that never had a version
+-- retention rule. Since Phase 8 a rule deletes old versions, so a dataset with
+-- (or that once had) a rule may have gaps BELOW the latest version; its
+-- invariant is only "versions are unique (a constraint) and the latest exists".
+SELECT e.dataset_id, e.record_key, count(*), max(e.version)
+FROM extracted_records e JOIN datasets d ON d.id = e.dataset_id
+WHERE d.version_keep_last IS NULL AND d.version_max_age_days IS NULL
+GROUP BY 1, 2 HAVING max(e.version) <> count(*);
 
 -- counters balance (also enforced by a CHECK)
 SELECT scrape_run_id FROM run_extractions
@@ -189,3 +194,39 @@ re-runs the provider compatibility checks against any S3-compatible endpoint.
 SeaweedFS rejects server-side-encryption headers, so local runs use
 `STORAGE_ENCRYPTION=none`; production must not.
 
+
+### Retention and reconciliation (stage 5)
+
+The scheduler triggers three idempotent worker tasks on the `maintenance`
+queue (several scheduler instances triggering them is harmless):
+
+| Task | Default interval (setting) | What it does |
+|---|---|---|
+| `retention_sweep_raw` | 15 min (`RETENTION_RAW_INTERVAL_SECONDS`) | deletes the object, then tombstones the row, for AVAILABLE documents past `retention_until` and for DELETING rows left by a failure (100 rows per pass, one row per transaction, `SKIP LOCKED`) |
+| `retention_sweep_versions` | 1 h (`RETENTION_VERSIONS_INTERVAL_SECONDS`) | hard-deletes historical record versions that no dataset rule keeps (500 rows per transaction, up to 10 per dataset per pass, under the dataset advisory lock); the latest version of a key is never deleted; one `DATASET_VERSIONS_PRUNED` audit row per batch |
+| `storage_reconcile` | 1 h (`RECONCILE_INTERVAL_SECONDS`); with the bucket scan daily (`RECONCILE_SCAN_INTERVAL_SECONDS`) | resolves PENDING documents older than `RAW_PENDING_GRACE_SECONDS` (3600) whose run is recorded: matching object -> AVAILABLE, otherwise -> DELETED. The scan lists `orgs/` and REPORTS objects with no live row; it never deletes them |
+
+A PENDING document is left alone while its run is QUEUED or RUNNING, and rows
+written to a different bucket than the configured one are never touched.
+After the first start (and each scheduler restart) every task runs once after
+about a minute.
+
+Log events to watch (`service="worker"`): `retention_deletion_completed`,
+`retention_deletion_failed` (rows stuck in DELETING after
+`RAW_DELETE_MAX_ATTEMPTS`, default 5, logged every pass), `orphan_object_detected`
+(at most 100 per scan), `storage_reconcile_completed`.
+
+```sql
+-- documents past retention that were not deleted (expect none older than ~30 min)
+SELECT id, status, retention_until, deletion_attempts FROM raw_documents
+WHERE status IN ('AVAILABLE','DELETING') AND retention_until < now() - interval '30 minutes';
+
+-- stuck deletions: fix the storage problem, then reset the counter to retry
+SELECT id, deletion_attempts FROM raw_documents WHERE status = 'DELETING' AND deletion_attempts >= 5;
+-- UPDATE raw_documents SET deletion_attempts = 0 WHERE id = '<id>';
+```
+
+Known limits: the bucket scan does not remember where it stopped, so a bucket
+with more than `RECONCILE_SCAN_MAX_KEYS` (100000) objects is only scanned from
+the start each day (`scan_truncated` is logged); a promoted PENDING document
+gets the platform default retention, not the scraper's override.

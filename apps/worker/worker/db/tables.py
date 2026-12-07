@@ -227,3 +227,23 @@ raw_documents = Table(
     Column("deleted_at", DateTime(timezone=True), nullable=True),
     Column("deletion_attempts", Integer, nullable=False),
 )
+
+
+# Phase 8 stage 5 (ADR-018). The retention tasks write ONE kind of row here:
+# aggregate audit entries (counts and ids only, never keys or content). The
+# worker never reads or updates audit rows.
+audit_logs = Table(
+    "audit_logs",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True),
+    Column("organization_id", UUID(as_uuid=True), nullable=True),
+    Column("user_id", UUID(as_uuid=True), nullable=True),
+    Column("action", String(100), nullable=False),
+    Column("resource_type", String(100), nullable=True),
+    Column("resource_id", String(255), nullable=True),
+    Column("ip_address", String(64), nullable=True),
+    Column("user_agent", String(500), nullable=True),
+    Column("metadata", JSONB, nullable=True),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
