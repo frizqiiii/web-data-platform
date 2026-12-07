@@ -8,8 +8,9 @@ Duplicated fields (redis_url) are intentional isolation, not laziness
 """
 
 from functools import lru_cache
+from typing import Literal
 
-from pydantic import Field, PostgresDsn, RedisDsn, model_validator
+from pydantic import Field, PostgresDsn, RedisDsn, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from worker.core.dispatch import SCRAPE_HARD_TIME_LIMIT_SECONDS, VISIBILITY_TIMEOUT_SECONDS
@@ -30,6 +31,37 @@ class WorkerSettings(BaseSettings):
     # startup (Section 58), same as the API's Settings.
     database_url: PostgresDsn
     log_level: str = "INFO"
+    environment: Literal["development", "test", "staging", "production"] = "development"
+
+    # Phase 8 (ADR-017/018): object storage for raw documents. All optional:
+    # a scraper that does not opt in to capture never touches storage. With
+    # no bucket configured, a scraper that DOES opt in fails its run with a
+    # clear VALIDATION_ERROR instead of silently dropping the document.
+    storage_provider: str = Field("s3", min_length=1, max_length=32)  # label stored per document
+    storage_endpoint_url: str | None = None  # empty = AWS S3
+    storage_region: str = "us-east-1"
+    storage_bucket: str | None = None
+    storage_access_key_id: SecretStr | None = None  # empty = boto3 default chain (IAM role)
+    storage_secret_access_key: SecretStr | None = None
+    storage_force_path_style: bool = False
+    storage_encryption: Literal["none", "sse-s3", "sse-kms"] = "none"
+    storage_kms_key_id: str | None = None
+    # Retention for a scraper that sets none; and the hard cap no scraper can exceed.
+    raw_default_retention_days: int = Field(30, ge=1)
+    raw_max_retention_days: int = Field(365, ge=1)
+
+    @field_validator(
+        "storage_endpoint_url",
+        "storage_bucket",
+        "storage_access_key_id",
+        "storage_secret_access_key",
+        "storage_kms_key_id",
+        mode="before",
+    )
+    @classmethod
+    def _empty_is_unset(cls, value: object) -> object:
+        # A shared .env often carries `STORAGE_ENDPOINT_URL=` for "use AWS".
+        return None if isinstance(value, str) and not value.strip() else value
 
     # Phase 5c (ADR-013). Retry delay before attempt n+1 is
     # uniform(0, min(cap, base * 2**(n-1))) seconds ("full jitter").
@@ -52,6 +84,17 @@ class WorkerSettings(BaseSettings):
         # earlier would fail healthy runs.
         if self.stale_running_seconds <= SCRAPE_HARD_TIME_LIMIT_SECONDS:
             raise ValueError("stale_running_seconds must exceed the task hard time limit")
+        if self.raw_default_retention_days > self.raw_max_retention_days:
+            raise ValueError("raw_default_retention_days must not exceed raw_max_retention_days")
+        # ADR-017: production must request provider-side encryption.
+        if (
+            self.environment == "production"
+            and self.storage_bucket
+            and self.storage_encryption == "none"
+        ):
+            raise ValueError("storage_encryption must be sse-s3 or sse-kms in production")
+        if self.storage_kms_key_id and self.storage_encryption != "sse-kms":
+            raise ValueError("storage_kms_key_id requires storage_encryption=sse-kms")
         return self
 
 

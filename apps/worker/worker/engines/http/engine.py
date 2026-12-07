@@ -178,6 +178,10 @@ class HttpEngineAdapter:
         max_redirects = int(config.get("max_redirects", DEFAULT_MAX_REDIRECTS))
         max_response_bytes = int(config.get("max_response_bytes", DEFAULT_MAX_RESPONSE_BYTES))
         wants_body = bool(config.get("extraction"))
+        # Phase 8 (ADR-018 D4): raw capture policy. Only the policy is read
+        # here; whether to capture is decided by the worker.
+        storage_cfg = config.get("storage")
+        retain = storage_cfg.get("retain", "off") if isinstance(storage_cfg, dict) else "off"
         connect_timeout = min(5, context.timeout_seconds)
         timeout = httpx.Timeout(
             connect=connect_timeout,
@@ -294,14 +298,28 @@ class HttpEngineAdapter:
                     # With extraction configured the body is retained (2xx
                     # only) under the tighter pipeline cap; otherwise it is
                     # counted and discarded exactly as before.
-                    keep_body = wants_body and 200 <= response.status_code < 300
+                    is_success = 200 <= response.status_code < 300
+                    # Strict: extraction needs the whole body, so a body over the
+                    # pipeline cap fails the run (unchanged Phase 7 behaviour).
+                    strict_body = wants_body and is_success
+                    # Lenient (Phase 8): the body is only kept for raw capture;
+                    # one over the cap is simply not kept and never fails the run.
+                    lenient_body = retain == "always" or (
+                        retain == "on_failure" and (wants_body or not is_success)
+                    )
+                    keep_body = strict_body or lenient_body
                     limit = (
                         min(max_response_bytes, EXTRACTION_MAX_BODY_BYTES)
-                        if keep_body
+                        if strict_body
                         else max_response_bytes
                     )
                     try:
-                        size, body = await _read_body(response, limit, keep=keep_body)
+                        size, body = await _read_body(
+                            response,
+                            limit,
+                            keep=keep_body,
+                            keep_limit=None if strict_body else EXTRACTION_MAX_BODY_BYTES,
+                        )
                     except _ResponseTooLarge:
                         return self._fail(
                             context,
@@ -353,6 +371,8 @@ class HttpEngineAdapter:
                             message=f"upstream returned HTTP {response.status_code}",
                             retryable=retryable,
                         ),
+                        # Only set when raw capture asked for it (on_failure/always).
+                        body=body,
                     )
 
         # Loop exhausted without returning — shouldn't be reachable given
@@ -411,23 +431,29 @@ class _ResponseTooLarge(Exception):
 
 
 async def _read_body(
-    response: httpx.Response, max_bytes: int, *, keep: bool
+    response: httpx.Response, max_bytes: int, *, keep: bool, keep_limit: int | None = None
 ) -> tuple[int, bytes | None]:
     """Streams the (already-decompressed, per httpx's transport-level
     content decoding) response body, counting bytes as they arrive,
     and aborts the instant the limit is crossed — never buffering the
     full body first and checking size after. Chunks are only kept when
-    `keep` is set (extraction configured, ADR-016 D1); otherwise they are
-    counted and dropped."""
+    `keep` is set (extraction configured, ADR-016 D1; raw capture, ADR-018);
+    otherwise they are counted and dropped. With `keep_limit`, a body larger
+    than that is dropped (returned as None) instead of failing: only
+    `max_bytes` aborts the read."""
     total = 0
     chunks: list[bytes] = []
+    kept = keep
     async for chunk in response.aiter_bytes():
         total += len(chunk)
         if total > max_bytes:
             raise _ResponseTooLarge()
-        if keep:
+        if kept and keep_limit is not None and total > keep_limit:
+            kept = False
+            chunks.clear()
+        if kept:
             chunks.append(chunk)
-    return total, (b"".join(chunks) if keep else None)
+    return total, (b"".join(chunks) if kept else None)
 
 
 def _elapsed_ms(start: float) -> int:

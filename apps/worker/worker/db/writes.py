@@ -55,7 +55,8 @@ MAX_TRACEBACK_LENGTH = 4000  # same as app.models.dead_letter (drift-tested)
 
 _UNFINISHED = (RUN_STATUS_QUEUED, RUN_STATUS_RUNNING)
 
-# Hook run inside finish_run's transaction after a successful outcome.
+# Hook run inside finish_run's transaction (after a successful outcome, or after
+# ANY recorded outcome for `after_recorded`).
 AfterSuccess = Callable[[AsyncConnection, "RunKey"], Awaitable[object]]
 
 
@@ -369,6 +370,7 @@ async def finish_run(
     task_id: str | None = None,
     traceback_text: str | None = None,
     after_success: AfterSuccess | None = None,
+    after_recorded: AfterSuccess | None = None,
 ) -> FinishOutcome:
     """Record the outcome and decide what happens next, atomically (the
     caller supplies one transaction):
@@ -384,10 +386,17 @@ async def finish_run(
     finalized. If it raises, the whole transaction (including the run's
     SUCCEEDED status) rolls back, so a run is never SUCCEEDED without the
     output it promised.
+
+    `after_recorded` (Phase 8, ADR-018) is the same idea for work that must
+    commit with the run whatever its outcome (marking the raw document
+    AVAILABLE, also for a failed run). It runs first, only when this call
+    recorded the outcome, and a failure rolls back the whole transaction.
     """
     recorded = await record_outcome(conn, run_id, result)
     if recorded is None:
         return FinishOutcome(FinishKind.ALREADY_RECORDED)
+    if after_recorded is not None:
+        await after_recorded(conn, recorded.key)
 
     if result.success:
         if after_success is not None:
