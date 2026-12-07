@@ -23,6 +23,21 @@ from pydantic import BaseModel, Field, field_validator
 from app.models.scraper import ScraperEngine
 
 MAX_EXTRACTION_JSON_CHARS = 64_000
+# Platform hard cap on raw-document retention (ADR-018 D4). The worker clamps
+# to its own `raw_max_retention_days` setting; no scraper can exceed this.
+MAX_RAW_RETENTION_DAYS = 365
+
+
+class RawStorageConfig(BaseModel):
+    """Phase 8 (ADR-018 D4): whether and how long the raw fetched document
+    is kept in object storage. `off` (the default) keeps nothing."""
+
+    model_config = {"extra": "forbid"}
+
+    retain: Literal["off", "on_failure", "always"] = "off"
+    # None = the platform default (worker setting `raw_default_retention_days`).
+    # strict: "30" or true must not be coerced into a retention period.
+    retention_days: int | None = Field(default=None, ge=1, le=MAX_RAW_RETENTION_DAYS, strict=True)
 
 
 class HttpEngineConfig(BaseModel):
@@ -47,6 +62,8 @@ class HttpEngineConfig(BaseModel):
     # schema, dataset ownership) needs the database and lives in
     # app/services/extraction_config_service.py.
     extraction: dict[str, Any] | None = None
+    # Phase 8 (ADR-018): raw document capture policy. Additive; absent = off.
+    storage: RawStorageConfig | None = None
 
     @field_validator("extraction")
     @classmethod
@@ -98,9 +115,11 @@ def default_configuration_for_engine(engine: str) -> dict:
 def dump_configuration(config: BaseModel) -> dict:
     """The one place a validated configuration becomes a stored dict.
 
-    `extraction` is omitted when unset so existing/default configurations
+    `extraction` and `storage` are omitted when unset so existing/default configurations
     keep exactly the shape they had before Phase 7."""
     data = config.model_dump(mode="json")
     if data.get("extraction") is None:
         data.pop("extraction", None)
+    if data.get("storage") is None:
+        data.pop("storage", None)
     return data

@@ -110,8 +110,8 @@ class S3ObjectStore:
         *,
         bucket: str,
         region: str,
-        access_key_id: str,
-        secret_access_key: str,
+        access_key_id: str | None = None,
+        secret_access_key: str | None = None,
         endpoint_url: str | None = None,
         force_path_style: bool = False,
         encryption: Encryption = "none",
@@ -130,13 +130,20 @@ class S3ObjectStore:
             request_checksum_calculation="when_required",
             response_checksum_validation="when_required",
         )
+        # Without static keys boto3 falls back to its default chain (IAM role,
+        # environment, profile): the production path on AWS.
+        keys: dict[str, str] = {}
+        if access_key_id and secret_access_key:
+            keys = {
+                "aws_access_key_id": access_key_id,
+                "aws_secret_access_key": secret_access_key,
+            }
         client = boto3.client(
             "s3",
             endpoint_url=endpoint_url,
             region_name=region,
-            aws_access_key_id=access_key_id,
-            aws_secret_access_key=secret_access_key,
             config=config,
+            **keys,
         )
         return cls(
             bucket=bucket,

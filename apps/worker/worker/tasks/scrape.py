@@ -18,6 +18,10 @@ Flow for one message:
             fetch succeeded: run the pure pipeline over the in-memory body
             (`worker.processors.extraction`). A document that cannot be
             processed fails the run (PARSER_FAILURE, non-retryable).
+3c. CAPTURE (Phase 8, ADR-018) if the scraper's `configuration.storage`
+            policy wants the raw document for this outcome: PENDING row,
+            upload, and later (in step 4) AVAILABLE. A storage failure fails
+            a run that would have succeeded; it never masks an earlier failure.
 4. FINISH   `finish_run` in ONE transaction: record the outcome, store the
             extracted records / validation failures / run summary (so a
             run is SUCCEEDED only together with its output), then either
@@ -46,6 +50,7 @@ import structlog
 from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from worker.core.config import get_worker_settings
 from worker.core.dispatch import (
     QUEUE_SCRAPE_DEFAULT,
     SCRAPE_HARD_TIME_LIMIT_SECONDS,
@@ -53,7 +58,7 @@ from worker.core.dispatch import (
     SCRAPE_TARGET_TASK_NAME,
 )
 from worker.core.errors import ErrorCategory
-from worker.core.execution import ExecutionResult
+from worker.core.execution import ExecutionContext, ExecutionError, ExecutionResult
 from worker.core.retry import RetryPolicy
 from worker.db.context_builder import (
     ContextBuildError,
@@ -71,6 +76,7 @@ from worker.db.extraction import (
     PreparedExtraction,
     store_extraction,
 )
+from worker.db.raw_documents import mark_available
 from worker.db.writes import (
     ClaimOutcome,
     FinishKind,
@@ -82,7 +88,10 @@ from worker.db.writes import (
 from worker.engines.base import EngineAdapter
 from worker.engines.resolver import EngineResolver, UnknownEngineError
 from worker.main import app
+from worker.processors.capture import CapturedDocument, CaptureFailure, capture_raw_document
+from worker.processors.capture_policy import parse_storage_policy, resolve_retention_days
 from worker.processors.extraction import prepare_extraction, wants_extraction
+from worker.storage_runtime import build_object_store
 
 log = structlog.get_logger("worker.tasks.scrape")
 
@@ -139,8 +148,18 @@ async def finish_and_schedule(
     task_id: str | None = None,
     traceback_text: str | None = None,
     extraction: PreparedExtraction | None = None,
+    raw_document: CapturedDocument | None = None,
 ) -> FinishOutcome:
     hook = None if extraction is None else functools.partial(store_extraction, prepared=extraction)
+    recorded_hook = (
+        None
+        if raw_document is None
+        else functools.partial(
+            mark_available,
+            raw_document_id=raw_document.raw_document_id,
+            retention_days=raw_document.retention_days,
+        )
+    )
     try:
         async with engine.begin() as conn:
             outcome = await finish_run(
@@ -151,11 +170,12 @@ async def finish_and_schedule(
                 task_id=task_id,
                 traceback_text=traceback_text,
                 after_success=hook,
+                after_recorded=recorded_hook,
             )
     except SoftTimeLimitExceeded:
         raise
     except Exception as exc:
-        if extraction is None:
+        if extraction is None and raw_document is None:
             raise
         # Rolled back: the run is still RUNNING and nothing was stored.
         # The caller records a failure for it in a fresh transaction.
@@ -214,6 +234,28 @@ def _store_failure(cause: BaseException) -> tuple[ExecutionResult, str | None]:
     )
 
 
+def _capture_failure(
+    result: ExecutionResult, failure: CaptureFailure
+) -> tuple[ExecutionResult, str | None, None]:
+    """A successful fetch whose document could not be kept becomes a failed run
+    (the scraper asked for the document). Fetch metadata is preserved; the
+    extraction output is dropped with it."""
+    failed = replace(
+        result,
+        success=False,
+        body=None,
+        error=ExecutionError(
+            category=failure.category, message=failure.message, retryable=failure.retryable
+        ),
+    )
+    trace = safe_traceback(failure.cause) if failure.cause is not None else None
+    # Only unexpected faults carry a trace; an unavailable store or a missing
+    # configuration is an expected, classified condition.
+    if failure.category is not ErrorCategory.INTERNAL_ERROR:
+        trace = None
+    return failed, trace, None
+
+
 def _disposition(outcome: FinishOutcome, result: ExecutionResult) -> RunDisposition:
     if outcome.kind is FinishKind.RETRY_SCHEDULED:
         return RunDisposition.RETRY_SCHEDULED
@@ -245,11 +287,16 @@ async def execute_run(
         engine_name = "HTTP"  # replaced as soon as the context is known
         trace: str | None = None
         extraction: PreparedExtraction | None = None
+        context: ExecutionContext | None = None
+        raw_body: bytes | None = None
         try:
             async with engine.connect() as conn:
                 context = await build_execution_context(conn, run_id)
             engine_name = context.engine
             result = await resolver.resolve(context.engine).execute(context)
+            # Held locally for raw capture (ADR-018): the extraction stage
+            # drops the body from a failed result, and on_failure needs it.
+            raw_body = result.body
             if result.success and wants_extraction(context):
                 prepared_or_failure = await prepare_extraction(engine, context, result)
                 if isinstance(prepared_or_failure, PreparedExtraction):
@@ -289,6 +336,40 @@ async def execute_run(
                 retryable=False,
             )
 
+        raw_document: CapturedDocument | None = None
+        if context is not None:
+            capture_policy = parse_storage_policy(context.configuration)
+            if capture_policy.wants_capture(result.success):
+                if raw_body is None:
+                    # e.g. a body over the 5 MB capture cap, or a timeout (no document).
+                    log.info("raw_capture_skipped", run_id=str(run_id), reason="no_body")
+                else:
+                    settings = get_worker_settings()
+                    captured = await capture_raw_document(
+                        engine,
+                        build_object_store(),
+                        context=context,
+                        result=result,
+                        body=raw_body,
+                        retention_days=resolve_retention_days(
+                            capture_policy,
+                            default_days=settings.raw_default_retention_days,
+                            max_days=settings.raw_max_retention_days,
+                        ),
+                    )
+                    if isinstance(captured, CapturedDocument):
+                        raw_document = captured
+                    else:
+                        log.error(
+                            "raw_capture_failed",
+                            run_id=str(run_id),
+                            category=captured.category.value,
+                            error_type=type(captured.cause).__name__ if captured.cause else None,
+                        )
+                        if result.success:
+                            result, trace, extraction = _capture_failure(result, captured)
+        raw_body = None
+
         try:
             finished = await finish_and_schedule(
                 engine,
@@ -299,6 +380,7 @@ async def execute_run(
                 task_id=task_id,
                 traceback_text=trace,
                 extraction=extraction,
+                raw_document=raw_document,
             )
         except ExtractionStoreFailed as store_exc:
             log.error(
@@ -306,7 +388,10 @@ async def execute_run(
                 run_id=str(run_id),
                 error_type=type(store_exc.cause).__name__,
             )
-            result, trace = _store_failure(store_exc.cause)
+            if extraction is not None:
+                result, trace = _store_failure(store_exc.cause)
+            # else: only the raw-document bookkeeping failed. The run keeps its
+            # real outcome and the document stays PENDING for the reconciler.
             finished = await finish_and_schedule(
                 engine,
                 run_id,

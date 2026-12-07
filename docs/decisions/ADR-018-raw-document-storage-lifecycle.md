@@ -50,3 +50,35 @@ Migration `0010`, `RawDocument` model, `datasets.version_keep_last` /
 `version_max_age_days`, worker Core table `raw_documents`, drift tests. No
 behaviour changes: nothing writes these tables yet. Downgrade of `0010`
 refuses while `raw_documents` has rows or a dataset sets a retention field.
+
+## Stage 3 (worker capture): implementation notes and deviations
+
+Implemented as designed in D1 to D4, with these deliberate differences from
+`PHASE_8_PLAN.md` (each smaller than what the plan proposed):
+
+* **Capture runs after the pipeline, before the finishing transaction**, not
+  before extraction. The body is held in a local variable, so `on_failure`
+  decides on the run's final outcome (including a document the pipeline could
+  not process). Cost: a crash during the pipeline loses the capture for that
+  attempt; the run is retried as a new run anyway.
+* **No hook combinator.** `finish_run` gained one parameter,
+  `after_recorded`, which runs for any recorded outcome (the document is also
+  marked AVAILABLE for a failed run); `after_success` is unchanged.
+* **Failure semantics.** A storage failure turns a run that would have
+  SUCCEEDED into a FAILED one (the scraper asked for the document):
+  `StorageUnavailable` is `CONNECTION_FAILURE`, retryable, with the normal
+  backoff; any other storage or metadata error is `INTERNAL_ERROR`, not
+  retryable; storage not configured is `VALIDATION_ERROR`. It never masks a
+  run that already failed. If only the AVAILABLE bookkeeping fails, the run
+  keeps its real outcome and the document stays PENDING for the reconciler.
+  A dedicated `STORAGE_ERROR` category would need a migration and was not
+  added.
+* **Engine.** The HTTP engine keeps the body when capture is on: for every
+  status with `always`, and for non-2xx (or 2xx with extraction) with
+  `on_failure`. A body over the 5 MB cap is simply not kept and never fails the
+  run (`raw_capture_skipped`); extraction keeps its strict cap unchanged.
+* **Encryption self-test (D7) is PARTIAL.** The worker refuses to load its
+  settings in production with a bucket and `storage_encryption=none`. The
+  active probe (write a test object and read back its reported encryption)
+  is not implemented: the key guard allows only raw-document keys and
+  SeaweedFS cannot report encryption, so it can only be verified on AWS S3.

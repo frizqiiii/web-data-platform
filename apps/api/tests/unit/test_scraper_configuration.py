@@ -103,3 +103,50 @@ def test_extraction_must_be_an_object_and_bounded() -> None:
         HttpEngineConfig(extraction="nope")  # type: ignore[arg-type]
     with pytest.raises(ValidationError):
         HttpEngineConfig(extraction={"fields": {"a": "x" * MAX_EXTRACTION_JSON_CHARS}})
+
+
+# --- Phase 8: raw document capture policy (ADR-018 D4) ----------------------
+
+
+def test_storage_is_optional_and_absent_from_stored_defaults() -> None:
+    assert HttpEngineConfig().storage is None
+    assert "storage" not in default_configuration_for_engine(ScraperEngine.HTTP.value)
+    assert "storage" not in dump_configuration(HttpEngineConfig())
+
+
+@pytest.mark.parametrize("retain", ["off", "on_failure", "always"])
+def test_storage_policy_is_kept_when_set(retain: str) -> None:
+    config = HttpEngineConfig(storage={"retain": retain, "retention_days": 7})  # type: ignore[arg-type]
+    assert dump_configuration(config)["storage"] == {"retain": retain, "retention_days": 7}
+
+
+def test_storage_retention_days_defaults_to_the_platform_default() -> None:
+    config = HttpEngineConfig(storage={"retain": "always"})  # type: ignore[arg-type]
+    assert dump_configuration(config)["storage"] == {"retain": "always", "retention_days": None}
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"retain": "sometimes"},
+        {"retain": "always", "retention_days": 0},
+        {"retain": "always", "retention_days": -1},
+        {"retain": "always", "retention_days": 366},
+        {"retain": "always", "retention_days": "30"},
+        {"retain": "always", "bucket": "other-bucket"},  # a scraper can never pick a bucket
+        {"retain": "always", "key": "orgs/x"},
+    ],
+)
+def test_invalid_storage_policies_are_rejected(bad: dict) -> None:
+    with pytest.raises(ValidationError):
+        HttpEngineConfig(storage=bad)  # type: ignore[arg-type]
+
+
+def test_empty_storage_policy_means_off() -> None:
+    assert HttpEngineConfig(storage={}).storage is not None  # type: ignore[arg-type]
+    assert HttpEngineConfig(storage={}).storage.retain == "off"  # type: ignore[union-attr, arg-type]
+
+
+def test_storage_is_http_only() -> None:
+    with pytest.raises(ValidationError):
+        _adapter.validate_python({"engine": "BROWSER", "storage": {"retain": "always"}})
