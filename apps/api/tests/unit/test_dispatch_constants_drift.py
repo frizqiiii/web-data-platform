@@ -165,6 +165,7 @@ def test_retention_tasks_are_registered_and_routed_to_maintenance() -> None:
         worker_dispatch.RETENTION_RAW_TASK_NAME,
         worker_dispatch.RETENTION_VERSIONS_TASK_NAME,
         worker_dispatch.STORAGE_RECONCILE_TASK_NAME,
+        worker_dispatch.REPLAY_TASK_NAME,
     ):
         assert name in celery_app.tasks
         assert routes[name]["queue"] == worker_dispatch.QUEUE_MAINTENANCE

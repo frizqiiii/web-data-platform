@@ -15,6 +15,7 @@ from worker.core.dispatch import (
     QUEUE_MAINTENANCE,
     QUEUE_SCRAPE_DEFAULT,
     RECLAIM_TASK_NAME,
+    REPLAY_TASK_NAME,
     RETENTION_RAW_TASK_NAME,
     RETENTION_VERSIONS_TASK_NAME,
     SCRAPE_TARGET_TASK_NAME,
@@ -33,6 +34,7 @@ app = Celery(
         "worker.tasks.scrape",
         "worker.tasks.maintenance",
         "worker.tasks.retention",
+        "worker.tasks.replay",
     ],
 )
 
@@ -53,6 +55,7 @@ app.conf.update(
         RETENTION_RAW_TASK_NAME: {"queue": QUEUE_MAINTENANCE},
         RETENTION_VERSIONS_TASK_NAME: {"queue": QUEUE_MAINTENANCE},
         STORAGE_RECONCILE_TASK_NAME: {"queue": QUEUE_MAINTENANCE},
+        REPLAY_TASK_NAME: {"queue": QUEUE_MAINTENANCE},
     },
     # ADR-012: acknowledge AFTER the task finishes so a crashed worker's
     # message is redelivered; the DB compare-and-set claim makes the

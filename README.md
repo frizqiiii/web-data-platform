@@ -20,7 +20,8 @@ was actually run; anything else is marked `UNVERIFIED` or `NOT IMPLEMENTED`.
 | 5a-5d | Queue dispatch + idempotency, worker DB access, retry/backoff/DLQ, execution endpoints | Implemented; 339 tests pass locally. **CI for 5d: UNVERIFIED until its PR run is green** |
 | 6 | Scheduler: cron, timezone/DST, SKIP LOCKED claim, multi-instance safe dispatch, loop process | **PASS** against the acceptance criterion: 468 tests pass locally, scheduler container verified in Docker, see `PHASE_6_REPORT.md`. UNVERIFIED: multi-container run, a real sweeper trigger, CI on `main` after stage 5 |
 | 7 | Data pipeline (ADR-016): schema, parse, validate, normalize, dedupe, versioned storage | **PASS** against the acceptance criterion: 744 tests pass locally on real PostgreSQL, including 29 data integrity tests; CI of stages 2-5 and a Docker real-worker run UNVERIFIED, see `PHASE_7_REPORT.md` |
-| 8-18 | Storage, dashboard, analytics, notifications, observability, hardening, k8s/Helm/Terraform, ... | **NOT IMPLEMENTED** |
+| 8 | Object storage and raw document retention (ADR-017, ADR-018): capture, verified download/delete API, retention sweeps, reconciliation, replay | **PARTIAL**: implemented in 6 stages; 967 tests pass locally through stage 5 on real PostgreSQL (in-memory object store). UNVERIFIED: real AWS S3, a Docker real-worker run, CI of the stage 6 PR; no active encryption self-test. See `PHASE_8_REPORT.md` |
+| 9-18 | Dashboard, analytics, notifications, observability, hardening, k8s/Helm/Terraform, ... | **NOT IMPLEMENTED** |
 
 The project is **not production ready** (`PRODUCTION READINESS: NOT READY`
 until the remaining phases and a final audit are done).
@@ -72,7 +73,7 @@ DLQ on permanent failure). Decisions are recorded in `docs/decisions/`
 | Worker | Celery |
 | Queue/Broker | Redis |
 | Database | PostgreSQL 16 |
-| Object storage (local dev) | not started by default (see Known Limitations); backend chosen in Phase 8 |
+| Object storage | S3-compatible (`packages/storage`, boto3): AWS S3 in production, SeaweedFS for local/CI (ADR-017) |
 | Frontend (Phase 9, planned) | Next.js, TypeScript |
 | HTTP client | httpx |
 | Logging | structlog |
@@ -220,7 +221,7 @@ Not implemented. Kubernetes/Helm/Terraform directories exist as
 empty placeholders reserved for Phase 16 — populating them now with
 no application to deploy would be premature.
 
-## 16. Known Limitations (through Phase 7)
+## 16. Known Limitations (through Phase 8)
 
 - Scheduled jobs write no audit_logs row (system actor); schedule changes are
   audited, the resulting jobs are not.
@@ -228,9 +229,10 @@ no application to deploy would be premature.
   it has no restart policy yet; scheduler observability is logs plus a
   heartbeat health check (no metrics). See `docs/operations/README.md`.
 - Frontend, exports, analytics, notifications: not built.
-- Raw documents are not retained and record versions have no retention or
-  deletion API (Phase 8); extraction supports HTML and JSON only. See
-  `PHASE_7_REPORT.md`.
+- Raw documents are retained only for scrapers that opt in
+  (`configuration.storage`); extraction supports HTML and JSON only. Record
+  version retention is a per-dataset setting applied by a sweep; there is no
+  dataset purge API. See `PHASE_7_REPORT.md`, `PHASE_8_REPORT.md`.
 - Browser and Scrapy engines are interface-only (`ENGINE_UNSUPPORTED`, ADR-008).
 - No real `CredentialProvider`: `Scraper.credential_reference` is only an
   identifier, so authenticated scrapers cannot run.
@@ -240,5 +242,5 @@ no application to deploy would be premature.
 - The example.com integration test depends on a live site (violates master
   prompt section 79; to be replaced by a local fixture server).
 - API responses do not use the `{"data","meta"}` envelope (ADR-007).
-- Object storage (ADR-017): the compose `storage` service is SeaweedFS (digest-pinned, dev credentials); the MinIO upstream images were withdrawn and MinIO was rejected. `packages/storage` is a provider-neutral S3-subset interface (boto3 adapter + in-memory fake); nothing writes raw documents yet (Phase 8 stage 3).
+- Object storage (ADR-017, ADR-018): the compose `storage` service is SeaweedFS (digest-pinned, dev credentials); the MinIO upstream images were withdrawn and MinIO was rejected. SeaweedFS cannot do server-side encryption, so local/CI use `STORAGE_ENCRYPTION=none`; production needs `sse-s3` or `sse-kms` (enforced at startup, not actively verified against the provider). Behaviour on real AWS S3 is UNVERIFIED. Replay of a retained document is a worker task with no API trigger.
 - Per-phase detail and open gaps: `PHASE_*_REPORT.md`.

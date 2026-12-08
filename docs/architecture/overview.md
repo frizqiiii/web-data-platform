@@ -59,3 +59,24 @@ fails fast (not implemented), Alembic wired to a real Postgres with
 one baseline migration, and the Docker Compose topology for local
 dev. No domain logic (users, organizations, projects, scrapers,
 jobs, ...) exists yet — that begins Phase 1.
+
+## Object storage and retention (Phase 8)
+
+Raw response bodies are kept only for scrapers that opt in
+(`configuration.storage.retain`). The bytes live in an S3-compatible bucket
+(`packages/storage`, one object per scrape run); PostgreSQL holds the metadata
+and is the source of truth (`raw_documents`: PENDING, AVAILABLE, DELETING,
+DELETED tombstone, MISSING). Object storage and PostgreSQL never share a
+transaction: the row is written first, the object second, and a reconciler
+resolves what a crash leaves behind.
+
+```
+worker  fetch -> capture (PENDING row, upload) -> finish_run (AVAILABLE) ---> bucket
+API     metadata / verified download / delete (tenant-scoped, audited) <----> bucket
+scheduler -> maintenance queue -> retention_sweep_raw | retention_sweep_versions
+                                  storage_reconcile (+ daily orphan scan)
+worker  replay_raw_document (manual): stored bytes -> Phase 7 pipeline
+```
+
+Decisions: `ADR-017` (backend), `ADR-018` (lifecycle). Operations:
+`docs/operations/README.md`.

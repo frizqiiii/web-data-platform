@@ -23,6 +23,7 @@ from app.models.project import Project
 from app.models.raw_document import RawDocument
 from app.models.scrape_run import ScrapeRun
 from app.models.scraper import Scraper
+from app.models.target import Target
 from sqlalchemy import select, text, update
 
 from packages.storage import InMemoryObjectStore, raw_document_key
@@ -38,6 +39,7 @@ class World:
     scraper_id: uuid.UUID
     job_id: uuid.UUID
     dataset_id: uuid.UUID
+    target_id: uuid.UUID
 
 
 def new_store() -> InMemoryObjectStore:
@@ -78,6 +80,11 @@ async def seed_world() -> World:
         )
         db.add_all([dataset, scraper])
         await db.flush()
+        target = Target(
+            id=uuid.uuid4(), scraper_id=scraper.id, url=f"https://example.test/{suffix}"
+        )
+        db.add(target)
+        await db.flush()
         job = Job(
             id=uuid.uuid4(),
             organization_id=org.id,
@@ -87,7 +94,7 @@ async def seed_world() -> World:
         )
         db.add(job)
         await db.commit()
-        return World(org.id, project.id, scraper.id, job.id, dataset.id)
+        return World(org.id, project.id, scraper.id, job.id, dataset.id, target.id)
 
 
 async def add_run(world: World, status: str = "SUCCEEDED") -> uuid.UUID:
@@ -106,10 +113,21 @@ async def add_run(world: World, status: str = "SUCCEEDED") -> uuid.UUID:
             error_retryable=False,
         )
     async with AsyncSessionLocal() as db:
+        # One Job per run: (job, target, attempt) is unique, and every run here is attempt 1.
+        job = Job(
+            id=uuid.uuid4(),
+            organization_id=world.organization_id,
+            project_id=world.project_id,
+            scraper_id=world.scraper_id,
+            scraper_version=1,
+        )
+        db.add(job)
+        await db.flush()
         run = ScrapeRun(
             id=uuid.uuid4(),
-            job_id=world.job_id,
+            job_id=job.id,
             organization_id=world.organization_id,
+            target_id=world.target_id,
             target_url="https://example.test/",
             attempt_number=1,
             status=status,
@@ -171,6 +189,37 @@ async def add_doc(
 async def doc(doc_id: uuid.UUID) -> RawDocument:
     async with AsyncSessionLocal() as db:
         return (await db.execute(select(RawDocument).where(RawDocument.id == doc_id))).scalar_one()
+
+
+async def set_scraper(
+    world: World,
+    *,
+    configuration: dict[str, Any] | None = None,
+    version: int | None = None,
+    status: str | None = None,
+) -> None:
+    values: dict[str, Any] = {}
+    if configuration is not None:
+        values["configuration"] = configuration
+    if version is not None:
+        values["version"] = version
+    if status is not None:
+        values["status"] = status
+    async with AsyncSessionLocal() as db:
+        await db.execute(update(Scraper).where(Scraper.id == world.scraper_id).values(**values))
+        await db.commit()
+
+
+def extraction_config(world: World) -> dict[str, Any]:
+    return {
+        "timeout_seconds": 30,
+        "extraction": {
+            "dataset_id": str(world.dataset_id),
+            "parser": "html",
+            "record_selector": "li.i",
+            "fields": {"sku": {"selector": "b"}},
+        },
+    }
 
 
 async def set_policy(
