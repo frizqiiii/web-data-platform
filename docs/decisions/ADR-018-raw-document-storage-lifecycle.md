@@ -118,3 +118,23 @@ Implemented as designed in D1 to D4, with these deliberate differences from
   system-level `RAW_DOCUMENTS_EXPIRED` row (organization NULL, counts only) per pass that deleted something.
 * Status: authored without PostgreSQL/Celery in the sandbox; **UNVERIFIED** until the integration tests
   run locally and in CI. Not exercised: real AWS S3 deletes, bucket scans at scale.
+
+## Stage 6 (replay, end-to-end tests, close-out): notes
+
+* **D8 implemented as decision 13A**: `worker.tasks.replay.replay_raw_document` (manual trigger, no
+  API, no scheduler) re-runs `prepare_extraction` + `store_extraction` over the stored, SHA-256-verified
+  bytes with the scraper's CURRENT rules. No new run type, no schema change.
+* Rules: AVAILABLE documents only (in the configured bucket); the run must have no `run_extractions`
+  row (it has one per run, so a run is replayed at most once; a concurrent second replay loses on the
+  primary key); the document's organization must match the run's; the scraper must be ACTIVE and have
+  extraction rules. The scraper VERSION may differ from the job's snapshot (that is why one replays);
+  the records carry the current version. Outcomes are values, never exceptions (see the module).
+* The run's status is NOT rewritten. **Consequence for the Phase 7 invariant** "an extraction summary
+  exists only for a SUCCEEDED run": a replayed FAILED run now has one. Replays are audited
+  (`RAW_DOCUMENT_REPLAYED`), so the runbook check was changed to list non-SUCCEEDED summaries
+  that have no such audit row. A first-class replay run (decision 13B) remains future work.
+* Not built (explicit): an API endpoint to trigger a replay; replay across organizations (impossible
+  by the tenant guard); per-scraper retention for promoted PENDING documents; the active encryption
+  self-test of D7 (the production start guard exists, the probe against the provider does not).
+* Status: replay and the real-S3 end-to-end tests are authored; **UNVERIFIED** until run locally
+  (`STORAGE_TEST_ENDPOINT` set) and in CI.

@@ -221,3 +221,10 @@ needed to meet the acceptance criterion; each is listed so it is not mistaken
 for verified. The runbook contains a manual Docker check to close the second.
 
 Per Section 70, the next phase is not started automatically.
+
+## Note added in Phase 8
+
+The contiguity check in the runbook now applies only to datasets without a version retention rule, and
+the "extraction summary without a succeeded run" check excludes runs whose document was replayed
+(`RAW_DOCUMENT_REPLAYED` audit row). Raw document retention (previously NOT IMPLEMENTED) is Phase 8.
+No Phase 7 result above was changed.

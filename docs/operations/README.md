@@ -149,9 +149,16 @@ SELECT scrape_run_id FROM run_extractions
 WHERE records_found <> records_invalid + records_duplicate
   + records_unchanged + records_created + records_updated;
 
--- extraction summary without a succeeded run
+-- extraction summary without a succeeded run (since Phase 8 a replay of a retained
+-- document legitimately creates one, and is audited: those are excluded)
 SELECT e.scrape_run_id FROM run_extractions e
-JOIN scrape_runs r ON r.id = e.scrape_run_id WHERE r.status <> 'SUCCEEDED';
+JOIN scrape_runs r ON r.id = e.scrape_run_id
+WHERE r.status <> 'SUCCEEDED'
+  AND NOT EXISTS (
+    SELECT 1 FROM audit_logs a
+    WHERE a.action = 'RAW_DOCUMENT_REPLAYED'
+      AND a.metadata ->> 'scrape_run_id' = e.scrape_run_id::text
+  );
 ```
 
 ### Troubleshooting
@@ -230,3 +237,74 @@ Known limits: the bucket scan does not remember where it stopped, so a bucket
 with more than `RECONCILE_SCAN_MAX_KEYS` (100000) objects is only scanned from
 the start each day (`scan_truncated` is logged); a promoted PENDING document
 gets the platform default retention, not the scraper's override.
+
+### Replay of a retained document (stage 6)
+
+Use it when a document was kept (`retain: on_failure` or `always`) but its extraction failed or the
+scraper had no rules, and the rules are fixed now. There is no API for it; it is a manual worker task:
+
+```bash
+docker compose exec worker celery -A worker.main call \
+  worker.tasks.replay.replay_raw_document --args='["<raw document id>"]'
+docker compose logs worker | grep raw_document_replay
+```
+
+The result is one of: `STORED` (records created, linked to the original run), `NOT_FOUND`,
+`NOT_AVAILABLE` (not AVAILABLE, or another bucket), `ALREADY_EXTRACTED` (a run is replayed once),
+`NOT_CONFIGURED` (scraper has no extraction rules), `CONTEXT_FAILED` (scraper not ACTIVE, target
+deleted or disabled), `STORAGE_NOT_CONFIGURED`, `STORAGE_UNAVAILABLE`, `OBJECT_MISSING`,
+`INTEGRITY_FAILED` (stored bytes do not match their SHA-256), `PROCESSING_FAILED` (the rules still do not
+fit the document; `detail` is the error category), `DATASET_CHANGED` (schema changed; run it again).
+Only `STORED` writes anything. The run keeps its original status.
+
+### Object storage operations (stage 6)
+
+**Configuration.** `STORAGE_*` in the API and the worker (same values); the worker alone needs write
+access. Production: AWS S3, `STORAGE_ENDPOINT_URL` empty, `STORAGE_ENCRYPTION=sse-s3|sse-kms` (both
+services refuse to start in production with a bucket and no encryption). The bucket must be private
+(S3 Block Public Access on); the application never creates public URLs.
+
+**Least privilege (example, UNVERIFIED on a real account).** The worker needs `s3:PutObject`,
+`s3:GetObject` (also covers HEAD), `s3:DeleteObject` on `arn:aws:s3:::BUCKET/orgs/*` and `s3:ListBucket`
+on the bucket with the condition `s3:prefix = orgs/*`. The API needs the same without `PutObject`. With
+`sse-kms` add `kms:GenerateDataKey` (worker) and `kms:Decrypt` (both) on the key. No `s3:*`, no
+bucket-management rights.
+
+**Health.** There is no storage health endpoint. Signals: `retention_deletion_failed` and
+`orphan_object_detected` log events, the stuck-deletion and overdue-retention queries above, and
+`GET /ready` is unaffected by storage on purpose (a storage outage must not take the API down).
+
+**Missing objects.** A download that finds no object moves the row to MISSING (HTTP 410). Cause is
+almost always a restore of the provider without the database (or the reverse) or a manual deletion.
+The row stays as a tombstone; `DELETE /raw-documents/{id}` turns it into DELETED. Data cannot be
+recovered from the database.
+
+**Backup and restore.** PostgreSQL and the bucket are separate backups. Restoring one without the other
+leaves AVAILABLE rows without objects (MISSING on first download) or objects without rows (reported by
+the daily scan as `orphan_object_detected`, never deleted automatically). Bucket versioning and a
+provider lifecycle rule (expire a little after `RAW_MAX_RETENTION_DAYS`) are optional safety nets set
+outside the code; the database stays the source of truth.
+
+**Usage.**
+```sql
+SELECT organization_id, status, count(*), sum(content_length) AS bytes
+FROM raw_documents GROUP BY 1, 2 ORDER BY 1, 2;
+```
+
+### Manual Docker check (stage 6; not part of the verified evidence)
+
+```bash
+docker compose up -d --build postgres redis storage api worker scheduler
+uv run python scripts/storage_create_bucket.py          # dev bucket, once
+# 1. register, create an organization, project, dataset, and an HTTP scraper whose configuration has
+#    "storage": {"retain": "always", "retention_days": 1} and extraction rules, with a public page as target
+# 2. execute it, then:
+curl -s -b cookies.txt localhost:8000/api/v1/runs/<run_id>/raw-document          # AVAILABLE, hash, length
+curl -s -b cookies.txt -o page.bin -D - localhost:8000/api/v1/raw-documents/<id>/download
+sha256sum page.bin                                                                # equals content_hash
+# 3. expire it and let the worker sweep it (or wait for the scheduler):
+docker compose exec postgres psql -U platform -c \
+  "UPDATE raw_documents SET retention_until = now() - interval '1 minute' WHERE id = '<id>';"
+docker compose exec worker celery -A worker.main call worker.tasks.retention.retention_sweep_raw
+# 4. status is DELETED and the download answers 410
+```

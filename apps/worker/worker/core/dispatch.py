@@ -30,6 +30,8 @@ RECLAIM_TASK_NAME = "worker.tasks.maintenance.reclaim_stale_runs"
 RETENTION_RAW_TASK_NAME = "worker.tasks.retention.retention_sweep_raw"
 RETENTION_VERSIONS_TASK_NAME = "worker.tasks.retention.retention_sweep_versions"
 STORAGE_RECONCILE_TASK_NAME = "worker.tasks.retention.storage_reconcile"
+# Stage 6: manual trigger only (no scheduler, no API).
+REPLAY_TASK_NAME = "worker.tasks.replay.replay_raw_document"
 
 # Per-task time limits. The largest per-run timeout the API accepts is
 # 300 s (scraper_configuration `timeout_seconds` max); the soft limit
