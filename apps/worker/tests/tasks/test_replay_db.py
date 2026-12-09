@@ -1,7 +1,7 @@
 """Phase 8 stage 6 (ADR-018 D9): replay of a retained raw document, real PostgreSQL.
 
-In-memory object store (the real-S3 path is in test_capture_e2e.py). Status as
-authored: UNVERIFIED until run.
+In-memory object store (the real-S3 path is in test_capture_e2e.py). Executed 2026-12-08
+(970 passed, 6 skipped in the full run).
 
     uv run pytest apps/worker/tests/tasks/test_replay_db.py -v
 """

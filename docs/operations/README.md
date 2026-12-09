@@ -135,14 +135,25 @@ A run whose records are all invalid is still SUCCEEDED: look at
 ### Integrity checks (expect zero rows)
 
 ```sql
--- versions are contiguous per key (1..n), for datasets that never had a version
--- retention rule. Since Phase 8 a rule deletes old versions, so a dataset with
--- (or that once had) a rule may have gaps BELOW the latest version; its
--- invariant is only "versions are unique (a constraint) and the latest exists".
+-- versions are contiguous per key (1..n) ONLY for datasets that were never pruned.
+-- Since Phase 8 a retention rule deletes old versions, and clearing the rule later
+-- (null = keep all) does not bring them back, so the current rule columns are not
+-- enough: a dataset that has a DATASET_VERSIONS_PRUNED audit row may keep gaps BELOW
+-- the latest version for good. For such datasets the invariant is only "versions
+-- are unique (a constraint), start at 1 or higher, and the highest version of every
+-- key exists" (the sweep never deletes it).
 SELECT e.dataset_id, e.record_key, count(*), max(e.version)
-FROM extracted_records e JOIN datasets d ON d.id = e.dataset_id
-WHERE d.version_keep_last IS NULL AND d.version_max_age_days IS NULL
+FROM extracted_records e
+WHERE NOT EXISTS (
+    SELECT 1 FROM audit_logs a
+    WHERE a.action = 'DATASET_VERSIONS_PRUNED' AND a.resource_id = e.dataset_id::text
+)
 GROUP BY 1, 2 HAVING max(e.version) <> count(*);
+
+-- informational: datasets whose history was pruned (gaps are expected there)
+SELECT resource_id AS dataset_id, count(*) AS batches,
+       sum((metadata ->> 'rows_deleted')::int) AS rows_deleted, max(created_at) AS last_pruned
+FROM audit_logs WHERE action = 'DATASET_VERSIONS_PRUNED' GROUP BY 1;
 
 -- counters balance (also enforced by a CHECK)
 SELECT scrape_run_id FROM run_extractions
@@ -210,18 +221,26 @@ queue (several scheduler instances triggering them is harmless):
 | Task | Default interval (setting) | What it does |
 |---|---|---|
 | `retention_sweep_raw` | 15 min (`RETENTION_RAW_INTERVAL_SECONDS`) | deletes the object, then tombstones the row, for AVAILABLE documents past `retention_until` and for DELETING rows left by a failure (100 rows per pass, one row per transaction, `SKIP LOCKED`) |
-| `retention_sweep_versions` | 1 h (`RETENTION_VERSIONS_INTERVAL_SECONDS`) | hard-deletes historical record versions that no dataset rule keeps (500 rows per transaction, up to 10 per dataset per pass, under the dataset advisory lock); the latest version of a key is never deleted; one `DATASET_VERSIONS_PRUNED` audit row per batch |
-| `storage_reconcile` | 1 h (`RECONCILE_INTERVAL_SECONDS`); with the bucket scan daily (`RECONCILE_SCAN_INTERVAL_SECONDS`) | resolves PENDING documents older than `RAW_PENDING_GRACE_SECONDS` (3600) whose run is recorded: matching object -> AVAILABLE, otherwise -> DELETED. The scan lists `orgs/` and REPORTS objects with no live row; it never deletes them |
+| `retention_sweep_versions` | 1 h (`RETENTION_VERSIONS_INTERVAL_SECONDS`) | for datasets with at least one rule set (`version_keep_last`, `version_max_age_days`; both null = keep everything, nothing is touched), hard-deletes historical record versions that no set rule keeps: a version is deleted only when it is outside the newest N AND older than the age limit, for every rule that is set (500 rows per transaction, up to 10 batches per dataset per pass, under the dataset advisory lock). The latest version of a key is never deleted. One `DATASET_VERSIONS_PRUNED` audit row per batch (aggregates only). Deleted versions are not recoverable and clearing a rule later does not restore them |
+| `storage_reconcile` | 1 h (`RECONCILE_INTERVAL_SECONDS`); with the bucket scan daily (`RECONCILE_SCAN_INTERVAL_SECONDS`) | resolves PENDING documents older than `RAW_PENDING_GRACE_SECONDS` (3600; at most 100 per pass) once their run is no longer QUEUED or RUNNING: object present with the recorded length (and SHA-256 when the provider reports it) -> AVAILABLE with the platform default retention; object absent -> DELETED (tombstone); object present but different -> deleted, then DELETED; a provider error leaves the row PENDING for the next pass. The scan lists `orgs/` and REPORTS objects with no live row; it never deletes them |
 
 A PENDING document is left alone while its run is QUEUED or RUNNING, and rows
 written to a different bucket than the configured one are never touched.
 After the first start (and each scheduler restart) every task runs once after
-about a minute.
+about a minute. The worker must be able to reach the storage endpoint (in compose
+the name `storage`); if the `storage` container is stopped, `storage_reconcile`
+fails with `StorageUnavailable` and PENDING rows simply wait.
 
 Log events to watch (`service="worker"`): `retention_deletion_completed`,
 `retention_deletion_failed` (rows stuck in DELETING after
 `RAW_DELETE_MAX_ATTEMPTS`, default 5, logged every pass), `orphan_object_detected`
-(at most 100 per scan), `storage_reconcile_completed`.
+(at most 100 per scan), `storage_reconcile_completed`, `reconcile_pending_promoted`,
+`reconcile_pending_tombstoned`, `reconcile_head_failed`.
+
+`retention_bucket_mismatch` (level error) means a row belongs to another bucket than
+the configured one; it is skipped, never read or deleted. In production it points to
+a configuration change and needs a look. In a development database that is also used
+by the test suite (each test uses its own bucket) it is expected noise.
 
 ```sql
 -- documents past retention that were not deleted (expect none older than ~30 min)
@@ -291,7 +310,22 @@ SELECT organization_id, status, count(*), sum(content_length) AS bytes
 FROM raw_documents GROUP BY 1, 2 ORDER BY 1, 2;
 ```
 
-### Manual Docker check (stage 6; not part of the verified evidence)
+### Manual Docker check (stage 6)
+
+Performed once on 2026-12-09 with a script kept outside the repository (one run, one public page; it
+passed, see `PHASE_8_REPORT.md` section 10). That is the whole scope of the evidence: no several
+workers, no failure injection, no scheduler scaling. The commands below are the manual equivalent.
+
+Local pitfalls found while doing it:
+
+* `.env` must contain the `STORAGE_*` block of `.env.example`; compose only overrides the endpoint.
+  Without it the capture fails (`raw_capture_failed`, validation) and no document row is written.
+* The `storage` container must be running (`docker compose up -d storage`). If it is stopped, workers
+  fail with "Failed to resolve 'storage'" and the document stays PENDING until `storage_reconcile`.
+* Choose selectors that exist on the target page. `records_not_found` (run FAILED, `PARSER_FAILURE`)
+  means the selectors do not match; the raw document is still kept when `retain` is `always`.
+* Host-side tests need `DATABASE_URL` and `REDIS_URL` exported from `.env`; host port 5432 may be held by
+  another project's Postgres container.
 
 ```bash
 docker compose up -d --build postgres redis storage api worker scheduler

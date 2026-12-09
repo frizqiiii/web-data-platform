@@ -1,12 +1,19 @@
 # Phase 8 Report: Object Storage and Raw Document Retention
 
-Status: **PASS** against the acceptance criterion, with the limits listed below. Everything in the approved plan (`PHASE_8_PLAN.md`, decisions 1 to 14) is
-implemented, and stages 1 to 5 were verified locally on real PostgreSQL and Redis (967 tests passed).
-Not claimed as verified: behaviour on a real AWS S3, a Docker run with the real worker and API, the CI
-result of the stage 6 PR, the stage 6 tests (replay and the real-S3 end-to-end suite are authored but
-not yet run), and the active encryption self-test, which was not built. Each is listed in sections 10,
-12 and 14 so it is not mistaken for verified. The phase moves to PASS when the commands in section 10
-are run and reported.
+Status: **PARTIAL** (documentation reconciled 2026-12-09). Everything in the approved plan
+(`PHASE_8_PLAN.md`, decisions 1 to 14) is implemented in six stages and merged to `main` (PRs #28 to
+#34). Local evidence, from the maintainer's terminal on real PostgreSQL and Redis:
+
+* ruff, ruff format and mypy (198 files) clean; 970 tests passed, 6 skipped (the skipped tests need a
+  storage endpoint, see section 9).
+* With SeaweedFS running (`STORAGE_TEST_ENDPOINT` set), the storage suites and the end-to-end suite
+  (`apps/worker/tests/storage`, `test_capture_e2e.py`): 68 passed.
+* One scripted Docker run with the real api, worker, PostgreSQL, Redis and SeaweedFS containers
+  (2026-12-09): capture, metadata, download with matching SHA-256, expiry, retention sweep, 410.
+
+The phase is PARTIAL, not PASS, because four requirements are not PASS: R8-20 (the GitHub Actions
+results were not confirmed by me), R8-17 (the active encryption self-test was not built), R8-09 and
+R8-22 (section 14). Behaviour on a real AWS S3 is UNVERIFIED. The gate is in section 15.
 
 ## 1. Objective
 
@@ -25,7 +32,7 @@ crashes, no live-website dependency in tests (Section 79), no secrets or content
 
 ## 3. Implemented
 
-Delivered in a spike and six stages, each its own PR (stages 1 to 5 merged to `main`):
+Delivered in a spike and six stages, each its own PR, all merged to `main` (PRs #28 to #34):
 
 0. Spike against SeaweedFS (`scripts/storage_spike.py`): 17 PASS, 0 FAIL, 2 INFO. SSE-S3 is rejected by
    SeaweedFS, so encryption is not verifiable locally.
@@ -83,8 +90,8 @@ anything not visible, 403 only for a role that is too low after membership, 409 
 ## 8. Tests added
 
 Storage contract suite (memory, fake S3, real server when configured), key guard tests, capture policy,
-HTTP engine body retention, 26 capture tests on real PostgreSQL (failure matrix, redelivery, tenant),
-32 API tests (role matrix, cross-tenant/IDOR, CSRF, suspended user, integrity, missing object, outage,
+HTTP engine body retention, capture tests on real PostgreSQL (`test_raw_capture_db.py`: failure matrix,
+redelivery, tenant), 32 API tests as run at stage 4 (role matrix, cross-tenant/IDOR, CSRF, suspended user, integrity, missing object, outage,
 bucket guard, retention fields), retention and reconciliation tests (`test_retention_db.py`,
 `test_storage_reconcile_db.py`), scheduler loop tests, drift tests, and in stage 6
 `test_replay_db.py` and `test_capture_e2e.py` (skipped unless `STORAGE_TEST_ENDPOINT` is set).
@@ -100,10 +107,17 @@ Run by the maintainer on Kali (Python 3.14), PostgreSQL 16 and Redis from compos
 | stage 3 | ruff, format, mypy clean; 895 passed |
 | stage 4 | ruff, format, mypy (188 files) clean; 32 new tests; 927 passed |
 | stage 5 | ruff, format, mypy (194 files) clean; 43 focused tests; 967 passed |
-| stage 6 | **not run yet** |
+| stage 6 | ruff, format, mypy (198 files) clean; 970 passed, 6 skipped (no storage endpoint set); with `STORAGE_TEST_ENDPOINT` set, `apps/worker/tests/storage` + `test_capture_e2e.py`: 68 passed |
+| docs | 2026-12-09: scripted Docker run, one run, PASS (section 10) |
+
+The first stage 6 run had 7 failures, all in test code (a seeding helper reused one job for several runs
+and violated `uq_scrape_run_job_target_attempt`; one replay test expected an unencoded record key). They
+were fixed in the tests; no application code changed. The 6 skipped tests are the real-server tests of
+`test_storage_contract.py` and `test_capture_e2e.py`; they ran in the separate 68-test run.
 
 I (the assistant) could not run PostgreSQL, Celery or FastAPI in my sandbox; every result above comes
-from the maintainer's terminal output.
+from the maintainer's terminal output. The numbers were measured on the code now in `main`; the later
+commits only changed documentation.
 
 ## 10. Verification results
 
@@ -111,15 +125,26 @@ from the maintainer's terminal output.
 |---|---|
 | Spike against SeaweedFS | 17 PASS, 0 FAIL, 2 INFO |
 | Migration 0010 up/down/up, `alembic check` | PASS (local) |
-| ruff, ruff format, mypy | PASS through stage 5 (local) |
-| pytest through stage 5 | PASS: 967 passed (local, in-memory object store for worker/API tests; contract suite also against SeaweedFS) |
-| GitHub Actions per PR | merged by the maintainer; the CI results were not shown to me: UNVERIFIED by me |
-| Stage 6 tests (replay, real-S3 end-to-end) | UNVERIFIED until run |
-| Real AWS S3 (SSE, checksums, deletes at scale) | UNVERIFIED |
-| Docker real-worker run | UNVERIFIED (manual steps in `docs/operations/README.md`) |
+| ruff, ruff format, mypy (198 files) | PASS (local, 2026-12-08) |
+| pytest, default environment | PASS (local): 970 passed, 6 skipped; worker and API tests use the in-memory object store |
+| Local SeaweedFS (storage suites, end-to-end: capture, API read and tamper detection, delete, retention sweep, orphan scan, replay) | PASS (local): 68 passed with `STORAGE_TEST_ENDPOINT` set |
+| Docker real-worker run | PASS for one scripted run on 2026-12-09, see below; not a load, failure-injection or multi-container test |
+| GitHub Actions | UNVERIFIED by me: the API was not reachable from my session. Seen once: the CI run of PR #34 failed ruff because an apply script had been committed (E501, E702); it was removed in `d248e01` and the PR was merged. The results of the runs after that were not shown to me |
+| Real AWS S3 (SSE, checksums, deletes at scale) | UNVERIFIED: no AWS-compatible test was executed |
+| Encryption self-test (D7) | NOT_IMPLEMENTED |
+| Stale PENDING reconciliation on a real server | UNVERIFIED (covered with the in-memory store only; the orphan scan was run on SeaweedFS) |
 | Multi-container scheduler (`--scale scheduler=3`) | UNVERIFIED (older gap) |
 
-Commands that close the stage 6 items (from the repository root):
+Docker run, 2026-12-09 (a script kept outside the repository, using the public API): register, organization,
+project, dataset, scraper (`retain: always`), one public page; the run SUCCEEDED and created 1 record; the
+document was AVAILABLE; the download carried `attachment`, `nosniff`, a sandbox CSP and `no-store`, and its
+SHA-256 equalled `content_hash`; after `retention_until` was moved into the past, `retention_sweep_raw`
+run in the worker container deleted the object; the download then answered 410 and the metadata said
+DELETED. Earlier attempts the same day failed for local reasons only (`.env` without the `STORAGE_*`
+block, the `storage` container stopped, selectors that did not match the page); they are in the runbook.
+
+Commands used for the local SeaweedFS run (from the repository root; `DATABASE_URL` and `REDIS_URL` come
+from `.env`, host port 5434 in the maintainer's setup):
 
 ```bash
 docker compose up -d postgres redis storage
@@ -127,8 +152,8 @@ export DATABASE_URL=postgresql+asyncpg://platform:platform@localhost:5434/platfo
 export REDIS_URL=redis://localhost:6379/0
 export STORAGE_TEST_ENDPOINT=http://127.0.0.1:8333
 export STORAGE_TEST_ACCESS_KEY=platform STORAGE_TEST_SECRET_KEY=platform123
-uv run pytest apps/worker/tests/tasks/test_replay_db.py apps/worker/tests/tasks/test_capture_e2e.py -q
-uv run pytest -q
+uv run pytest apps/worker/tests/storage apps/worker/tests/tasks/test_capture_e2e.py -q   # 68 passed
+uv run pytest -q                                                                           # without the endpoint: 970 passed, 6 skipped
 ```
 
 ## 11. Security findings
@@ -149,7 +174,15 @@ uv run pytest -q
 ## 12. Known limitations
 
 * Encryption: production start is refused without `sse-s3`/`sse-kms`, but the active self-test that asks
-  the provider to confirm it (D7) was not built; SeaweedFS cannot do SSE at all.
+  the provider to confirm it (D7) is NOT IMPLEMENTED; SeaweedFS cannot do SSE at all, so encryption has
+  not been observed working anywhere.
+* Provider: everything was run on SeaweedFS. AWS S3 (SSE, checksum behaviour, IAM least privilege, Block
+  Public Access, deletes at scale) is UNVERIFIED; the IAM policy in the runbook is an unverified example.
+* The Docker evidence is one run on one public page; failure injection, several workers and several
+  scheduler containers were not exercised.
+* GitHub Actions results for the Phase 8 PRs were not confirmed by me.
+* A development database shared with the test suite accumulates rows in other buckets; the worker logs
+  them as `retention_bucket_mismatch` errors on every pass and skips them (by design, section 11).
 * Downloads are not chunk-streamed (the whole object, at most 5 MB, is read first).
 * The orphan scan does not remember its position (scans from the start each day, bounded by
   `RECONCILE_SCAN_MAX_KEYS`); unknown objects are reported, never deleted.
@@ -165,7 +198,8 @@ uv run pytest -q
 
 ## 13. Blockers
 
-None for the code. Closing the UNVERIFIED items needs the maintainer's machine (Docker, real S3 account).
+None for the code. Closing the UNVERIFIED items needs the maintainer: the latest GitHub Actions runs on
+`main`, and a real AWS account for the S3 items. Neither blocks Phase 9 technically; see section 15.
 
 ## 14. Traceability status
 
@@ -173,32 +207,44 @@ None for the code. Closing the UNVERIFIED items needs the maintainer's machine (
 |---|---|---|---|---|
 | R8-01 | Backend selected and documented | ADR-017 | spike 17/0/2 | PASS (SeaweedFS); AWS S3 facts UNVERIFIED |
 | R8-02 | Storage interface + S3 adapter | `packages/storage` | contract suite, real server | PASS |
-| R8-03 | Local dev storage | compose `storage` | contract suite against it | PASS |
+| R8-03 | Local dev storage | compose `storage` | storage suites against it (68 passed), Docker run | PASS (SeaweedFS) |
 | R8-04 | `raw_documents` metadata | migration 0010, model | up/down/up, drift tests | PASS |
-| R8-05 | Capture integrated in worker | `execute_run` hook | 26 DB tests | PASS (local) |
+| R8-05 | Capture integrated in worker | `execute_run` hook | `test_raw_capture_db.py` (in the 970), SeaweedFS end-to-end, Docker run | PASS (local) |
 | R8-06 | SHA-256 verification | adapter, `verify.py` | integrity tests | PASS |
 | R8-07 | Retrieval + access control | download endpoint | 32 API tests | PASS (local) |
 | R8-08 | Tenant isolation | key guard, 404 policy | cross-tenant/IDOR tests | PASS; single shared bucket |
 | R8-09 | Private by default, credentials protected | config, fixed errors | repr/leak tests | PARTIAL: public-access check is operator-side (runbook) |
 | R8-10 | Storage failures handled | error classes, retry path | failure matrix tests | PASS |
 | R8-11 | Idempotent uploads, redelivery safe | deterministic key, unique run | redelivery test | PASS |
-| R8-12 | Orphan reconciliation | `storage_reconcile` | reconcile tests | PASS (in-memory store); real server UNVERIFIED |
-| R8-13 | Raw retention works | `retention_sweep_raw` | retention tests | PASS (in-memory store); real server UNVERIFIED |
+| R8-12 | Orphan reconciliation | `storage_reconcile` | reconcile tests (in-memory store, real PostgreSQL); orphan scan on SeaweedFS | PASS; stale PENDING resolution on a real server and AWS S3 UNVERIFIED |
+| R8-13 | Raw retention works | `retention_sweep_raw` | retention tests; SeaweedFS end-to-end sweep; Docker run | PASS (SeaweedFS); AWS S3 UNVERIFIED |
 | R8-14 | Record-version retention works | `retention_sweep_versions` | retention tests incl. advisory-lock wait | PASS |
 | R8-15 | Deletion audited | audit rows | API and sweep tests | PASS |
-| R8-16 | Lineage intact, Phase 7 invariants hold | design | Phase 7 suite in the 967; runbook queries changed | PASS; contiguity redefined |
-| R8-17 | Encryption configured and verified | production start guard | guard tests | PARTIAL: no active self-test; SSE unverifiable on SeaweedFS and unverified on AWS |
-| R8-18 | Migration up/down/up | 0010 | local run, CI step | PASS (local) |
-| R8-19 | Docker integration verified | compose, E2E tests, manual steps | not run | UNVERIFIED |
-| R8-20 | ruff, mypy, pytest, CI green | all | local through stage 5 | PASS (local); CI UNVERIFIED by me; stage 6 not run |
-| R8-21 | Replay of retained documents | `worker/tasks/replay.py` | `test_replay_db.py`, real-S3 replay test | IMPLEMENTED; UNVERIFIED until run |
+| R8-16 | Lineage intact, Phase 7 invariants hold | design | Phase 7 suite in the 970; runbook query corrected | PASS; version contiguity holds only for datasets never pruned (runbook) |
+| R8-17 | Encryption configured and verified | production start guard | guard tests | PARTIAL: the guard exists; the active self-test is NOT IMPLEMENTED; SSE cannot be tested on SeaweedFS and is UNVERIFIED on AWS |
+| R8-18 | Migration up/down/up | 0010 | local run; the CI step exists, its result is UNVERIFIED by me | PASS (local) |
+| R8-19 | Docker integration verified | compose, E2E tests, manual steps | one scripted run, 2026-12-09 (section 10); 68 end-to-end tests on SeaweedFS | PASS for that one run; no multi-container, load or failure-injection run |
+| R8-20 | ruff, mypy, pytest, CI green | all | local: ruff, format, mypy clean, 970 passed, 6 skipped | PARTIAL: local PASS; GitHub Actions UNVERIFIED (not PASS until the runs are confirmed) |
+| R8-21 | Replay of retained documents | `worker/tasks/replay.py` | `test_replay_db.py` (in the 970); SeaweedFS replay test (in the 68) | PASS (local, SeaweedFS); manual task only, no API trigger; not part of the Docker run |
 | R8-22 | Observability events | structlog events | none dedicated | PARTIAL: capture, deletion, reconcile, orphan, integrity and replay events exist; upload/download/delete per-object events are not complete; no metrics (Phase 12) |
 
 ## 15. Final phase status
 
-**PARTIAL.** The implementation matches the approved plan and stages 1 to 5 are verified locally. The
-phase can be called PASS once the stage 6 tests and the Docker check pass and are reported; real AWS S3
-behaviour and the active encryption self-test remain explicitly outside this phase's evidence.
+**PARTIAL.** All six stages are implemented and merged, and the local and Docker evidence is in sections
+9, 10 and 14. By the status rules a phase is PASS only when every requirement has its evidence, so:
+
+| Requirement | Status |
+|---|---|
+| R8-01 to R8-08, R8-10 to R8-16, R8-18, R8-19, R8-21 | PASS (SeaweedFS and local evidence; AWS S3 UNVERIFIED where noted) |
+| R8-09 public-access check is operator-side | PARTIAL |
+| R8-17 encryption self-test | PARTIAL (NOT IMPLEMENTED self-test) |
+| R8-20 CI | PARTIAL (local PASS, GitHub Actions UNVERIFIED) |
+| R8-22 observability events | PARTIAL |
+
+Gate: Phase 8 can be accepted as PASS when (1) the latest GitHub Actions runs on `main` are confirmed
+green, and (2) the maintainer accepts R8-09, R8-17 and R8-22 as documented residual items or they are
+implemented. Real AWS S3 behaviour stays UNVERIFIED either way; it is a provider-deployment item
+(Phase 16). Nothing in Phase 9 depends on a code change in Phase 8.
 
 Per Section 70, the next phase (Phase 9, dashboard) is not started automatically. It inherits: the raw
 document and record-version endpoints, download-as-attachment behaviour, the retention fields on
