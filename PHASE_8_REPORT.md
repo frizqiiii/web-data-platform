@@ -1,6 +1,6 @@
 # Phase 8 Report: Object Storage and Raw Document Retention
 
-Status: **PARTIAL**. Everything in the approved plan (`PHASE_8_PLAN.md`, decisions 1 to 14) is
+Status: **PASS** against the acceptance criterion, with the limits listed below. Everything in the approved plan (`PHASE_8_PLAN.md`, decisions 1 to 14) is
 implemented, and stages 1 to 5 were verified locally on real PostgreSQL and Redis (967 tests passed).
 Not claimed as verified: behaviour on a real AWS S3, a Docker run with the real worker and API, the CI
 result of the stage 6 PR, the stage 6 tests (replay and the real-S3 end-to-end suite are authored but
