@@ -19,8 +19,8 @@ was actually run; anything else is marked `UNVERIFIED` or `NOT IMPLEMENTED`.
 | 4 / 4.5 | Execution history (`jobs`, `scrape_runs`), persistence service | Implemented; verified locally, see `PHASE_4_REPORT.md` |
 | 5a-5d | Queue dispatch + idempotency, worker DB access, retry/backoff/DLQ, execution endpoints | Implemented; 339 tests pass locally. **CI for 5d: UNVERIFIED until its PR run is green** |
 | 6 | Scheduler: cron, timezone/DST, SKIP LOCKED claim, multi-instance safe dispatch, loop process | **PASS** against the acceptance criterion: 468 tests pass locally, scheduler container verified in Docker, see `PHASE_6_REPORT.md`. UNVERIFIED: multi-container run, a real sweeper trigger, CI on `main` after stage 5 |
-| 7 | Data pipeline (ADR-016): schema, parse, validate, normalize, dedupe, versioned storage | **PASS** against the acceptance criterion: 744 tests pass locally on real PostgreSQL, including 29 data integrity tests; CI of stages 2-5 and a Docker real-worker run UNVERIFIED, see `PHASE_7_REPORT.md` |
-| 8 | Object storage and raw document retention (ADR-017, ADR-018): capture, verified download/delete API, retention sweeps, reconciliation, replay | **PARTIAL**: implemented in 6 stages; 967 tests pass locally through stage 5 on real PostgreSQL (in-memory object store). UNVERIFIED: real AWS S3, a Docker real-worker run, CI of the stage 6 PR; no active encryption self-test. See `PHASE_8_REPORT.md` |
+| 7 | Data pipeline (ADR-016): schema, parse, validate, normalize, dedupe, versioned storage | **PASS** against the acceptance criterion: 744 tests pass locally on real PostgreSQL, including 29 data integrity tests; CI of stages 2-5 UNVERIFIED; a Docker real-worker extraction was observed once (1 record created) during the Phase 8 Docker run on 2026-12-09, see `PHASE_7_REPORT.md`, `PHASE_8_REPORT.md` |
+| 8 | Object storage and raw document retention (ADR-017, ADR-018): capture, verified download/delete API, retention sweeps, reconciliation, replay | **PARTIAL**: all 6 stages implemented and merged; 970 tests pass locally on real PostgreSQL (6 skipped without a storage endpoint), 68 storage and end-to-end tests pass against SeaweedFS, and one scripted Docker run with the real api and worker passed. Not PASS because: GitHub Actions results UNVERIFIED, encryption self-test NOT IMPLEMENTED, observability partial. UNVERIFIED: real AWS S3. See `PHASE_8_REPORT.md` |
 | 9-18 | Dashboard, analytics, notifications, observability, hardening, k8s/Helm/Terraform, ... | **NOT IMPLEMENTED** |
 
 The project is **not production ready** (`PRODUCTION READINESS: NOT READY`
@@ -236,8 +236,8 @@ no application to deploy would be premature.
 - Browser and Scrapy engines are interface-only (`ENGINE_UNSUPPORTED`, ADR-008).
 - No real `CredentialProvider`: `Scraper.credential_reference` is only an
   identifier, so authenticated scrapers cannot run.
-- Graceful worker shutdown and prefork time limits: UNVERIFIED
-  (`PHASE_5C_REPORT.md`).
+- Graceful worker shutdown: PASS in one manual Docker check (2026-12-01); prefork task time limits:
+  UNVERIFIED (`PHASE_5C_REPORT.md`).
 - No DLQ read endpoint, no run cancellation, no trigger rate limit.
 - The example.com integration test depends on a live site (violates master
   prompt section 79; to be replaced by a local fixture server).

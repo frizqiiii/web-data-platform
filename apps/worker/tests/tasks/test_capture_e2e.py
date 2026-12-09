@@ -8,7 +8,8 @@ what is real here is the storage server, the S3 adapter, PostgreSQL and every
 write path. The API side is exercised through its services; HTTP/role behaviour
 is covered by test_raw_document_endpoints.py. Each test uses its own bucket.
 
-Status as authored: UNVERIFIED until run.
+Executed 2026-12-08 on the maintainer's machine against SeaweedFS and real PostgreSQL (with the
+storage suites: 68 passed). Not executed against AWS S3: that stays UNVERIFIED.
 """
 
 import os
